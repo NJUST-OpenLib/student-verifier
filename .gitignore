@@ -17,3 +17,6 @@ Thumbs.db
 
 # 工作区元数据
 .workbuddy/
+
+# 联调脚本的临时工作目录
+.itest-work/

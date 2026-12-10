@@ -21,6 +21,8 @@ internal/httpapi            路由、中间件、处理器、统一响应
 web/index.html              Vue 3 单页前端，经 go:embed 内嵌进二进制
 web/embed.go                静态资源内嵌入口
 deploy/                     systemd 单元、Caddyfile 示例与部署说明
+docs/API.md                 接口文档，含字段表、示例与错误码
+scripts/integration_test.sh 接口联调脚本
 docs/DESIGN_AND_SPEC.md     接口契约与实现规范
 .env.example                引导配置模板
 ```
@@ -90,6 +92,8 @@ go build -o bin/student-verifier.exe .
 | GET | /api/admin/overview | 管理员 | 学生数、审计事件、配置概览 |
 
 鉴权列中的「登录」指任意有效会话，包含未绑定学号的待补认证会话；「学生」指已完成学号绑定的会话；「管理员」指学号在 `ADMIN_STUDENT_IDS` 中的会话。
+
+字段级契约、请求响应示例与错误码见 `docs/API.md`。
 
 直登请求示例，两种写法等价，`rawUrl` 可由服务端自动剥离 `ticket` 参数：
 
