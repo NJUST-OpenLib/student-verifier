@@ -1,0 +1,225 @@
+package config
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/joho/godotenv"
+)
+
+const (
+	EnvDevelopment = "development"
+	EnvProduction  = "production"
+)
+
+// Casdoor 保存访问 Casdoor 服务所需的引导配置。
+type Casdoor struct {
+	Endpoint     string
+	ClientID     string
+	ClientSecret string
+	Organization string
+	Application  string
+	Certificate  string
+}
+
+// SettingsSeed 保存写入 system_settings 表的初始值。
+// 这些值只在对应键不存在时写入数据库，之后由后台接口维护。
+type SettingsSeed struct {
+	CASBaseURL      string
+	CASAllowedHosts []string
+	EmailSuffix     string
+	SMTPHost        string
+	SMTPPort        int
+	SMTPUsername    string
+	SMTPPassword    string
+	SMTPFrom        string
+}
+
+// Config 保存进程启动时读取的一次性配置。
+type Config struct {
+	AppEnv          string
+	Port            int
+	PublicBaseURL   string
+	SQLitePath      string
+	LogLevel        string
+	SessionSecret   string
+	EphemeralSecret bool
+	AdminStudentIDs []string
+	Casdoor         Casdoor
+	Seed            SettingsSeed
+	EnvFile         string
+}
+
+// Load 读取 .env 并校验引导配置。
+// 查找顺序为工作目录下的 .env、env/.env，先命中者生效。
+func Load() (*Config, error) {
+	envFile := ""
+	for _, candidate := range []string{".env", "env/.env"} {
+		if _, err := os.Stat(candidate); err == nil {
+			if err := godotenv.Load(candidate); err != nil {
+				return nil, fmt.Errorf("读取 %s 失败: %w", candidate, err)
+			}
+			envFile = candidate
+			break
+		}
+	}
+
+	cfg := &Config{
+		AppEnv:        strings.ToLower(env("APP_ENV", EnvDevelopment)),
+		Port:          envInt("PORT", 8080),
+		PublicBaseURL: strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
+		SQLitePath:    env("SQLITE_PATH", "./data/student_verifier.db"),
+		LogLevel:      strings.ToLower(env("LOG_LEVEL", "info")),
+		SessionSecret: env("SESSION_SECRET", ""),
+		EnvFile:       envFile,
+		Casdoor: Casdoor{
+			Endpoint:     strings.TrimRight(env("CASDOOR_ENDPOINT", ""), "/"),
+			ClientID:     env("CASDOOR_CLIENT_ID", ""),
+			ClientSecret: env("CASDOOR_CLIENT_SECRET", ""),
+			Organization: env("CASDOOR_ORGANIZATION_NAME", "built-in"),
+			Application:  env("CASDOOR_APPLICATION_NAME", "student-verifier"),
+			Certificate:  normalizePEM(env("CASDOOR_CERTIFICATE", "")),
+		},
+		Seed: SettingsSeed{
+			CASBaseURL:      strings.TrimRight(env("CAS_BASE_URL", "https://ids.njust.edu.cn/authserver"), "/"),
+			CASAllowedHosts: splitList(env("ALLOWED_CAS_HOSTS", "bkjw.njust.edu.cn,ehall2.njust.edu.cn")),
+			EmailSuffix:     strings.ToLower(strings.TrimSpace(env("ALLOWED_EMAIL_SUFFIX", "@njust.edu.cn"))),
+			SMTPHost:        env("SMTP_HOST", ""),
+			SMTPPort:        envInt("SMTP_PORT", 465),
+			SMTPUsername:    env("SMTP_USER", ""),
+			SMTPPassword:    env("SMTP_PASS", ""),
+			SMTPFrom:        env("SMTP_FROM", ""),
+		},
+		AdminStudentIDs: splitList(env("ADMIN_STUDENT_IDS", "")),
+	}
+
+	if cfg.SessionSecret == "" {
+		if cfg.AppEnv == EnvProduction {
+			return nil, errors.New("生产环境必须配置 SESSION_SECRET，长度不少于 32 字节")
+		}
+		secret, err := randomSecret()
+		if err != nil {
+			return nil, err
+		}
+		cfg.SessionSecret = secret
+		cfg.EphemeralSecret = true
+	}
+
+	if len(cfg.SessionSecret) < 32 {
+		return nil, fmt.Errorf("SESSION_SECRET 长度不足，当前 %d 字节，要求不少于 32 字节", len(cfg.SessionSecret))
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (c *Config) validate() error {
+	if c.Port < 1 || c.Port > 65535 {
+		return fmt.Errorf("PORT 取值非法: %d", c.Port)
+	}
+	if err := requireAbsoluteHTTPURL("PUBLIC_BASE_URL", c.PublicBaseURL); err != nil {
+		return err
+	}
+	if c.SQLitePath == "" {
+		return errors.New("SQLITE_PATH 不能为空")
+	}
+	if err := requireAbsoluteHTTPURL("CASDOOR_ENDPOINT", c.Casdoor.Endpoint); err != nil {
+		return err
+	}
+	if c.Casdoor.ClientID == "" || c.Casdoor.ClientSecret == "" {
+		return errors.New("CASDOOR_CLIENT_ID 与 CASDOOR_CLIENT_SECRET 不能为空")
+	}
+	if c.Casdoor.Organization == "" || c.Casdoor.Application == "" {
+		return errors.New("CASDOOR_ORGANIZATION_NAME 与 CASDOOR_APPLICATION_NAME 不能为空")
+	}
+	if err := requireAbsoluteHTTPURL("CAS_BASE_URL", c.Seed.CASBaseURL); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(c.Seed.EmailSuffix, "@") {
+		return fmt.Errorf("ALLOWED_EMAIL_SUFFIX 必须以 @ 开头，当前为 %q", c.Seed.EmailSuffix)
+	}
+	if c.Seed.SMTPPort < 1 || c.Seed.SMTPPort > 65535 {
+		return fmt.Errorf("SMTP_PORT 取值非法: %d", c.Seed.SMTPPort)
+	}
+	return nil
+}
+
+func requireAbsoluteHTTPURL(name, raw string) error {
+	if raw == "" {
+		return fmt.Errorf("%s 不能为空", name)
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s 解析失败: %w", name, err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("%s 必须是 http 或 https 地址", name)
+	}
+	if parsed.Host == "" {
+		return fmt.Errorf("%s 缺少主机名", name)
+	}
+	return nil
+}
+
+func env(key, fallback string) string {
+	if value, ok := os.LookupEnv(key); ok {
+		return strings.TrimSpace(value)
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	raw, ok := os.LookupEnv(key)
+	if !ok {
+		return fallback
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func splitList(raw string) []string {
+	parts := strings.Split(raw, ",")
+	result := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		result = append(result, trimmed)
+	}
+	return result
+}
+
+func normalizePEM(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	return strings.ReplaceAll(raw, `\n`, "\n")
+}
+
+func randomSecret() (string, error) {
+	buffer := make([]byte, 32)
+	if _, err := rand.Read(buffer); err != nil {
+		return "", fmt.Errorf("生成临时 SESSION_SECRET 失败: %w", err)
+	}
+	return hex.EncodeToString(buffer), nil
+}
