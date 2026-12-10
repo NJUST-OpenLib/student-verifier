@@ -1,743 +1,751 @@
-下面是一份**工业级、多而全、可直接作为研发实施蓝图与代码生成基准的完整规范文档（`DESIGN_AND_IMPLEMENTATION.md`）**。
+# 校园统一用户中心与学生身份核验服务（student-verifier）实施规范
 
-它不仅覆盖了所有数据模型、状态机、错误码契约、安全防线、Mock/动态 SMTP 引擎细节，还拆分成了**六个可逐阶段验收的工程实施步骤（Phase 1 ~ Phase 6）**，方便你无论是交给 AI Agent 分步生成还是团队协作开发，都能做到**零遗漏、零歧义、可直接编译上线**。
+> **版本**：v2.2（以实现为准的修订版）
+> **目标域名**：`https://verify.njust.store`
+> **上游身份中心**：`https://auth2.njust.store`（Casdoor）
+> **学校统一身份认证**：`https://ids.njust.edu.cn/authserver`（金智 CAS 3.0）
+> **交付形态**：单个 Go 二进制文件，内嵌 HTML 前端，使用纯 Go SQLite 驱动，无外部运行时依赖
 
----
-
-```markdown
-# 校园统一用户中心与学生身份核验服务（student-verifier）全栈实施规范
-
-> **版本**：v2.0（定稿实施版）  
-> **目标域名**：`https://verify.njust.store`  
-> **上游 IdP**：`https://auth2.njust.store`（Casdoor）  
-> **交付形态**：单文件 Go 二进制可执行文件（内嵌 HTML 前端 + 纯 Go SQLite，零外部运行时依赖）
+本文件描述当前已交付代码的实际形态。与初版 v2.0 的差异集中记录在附录 A。
 
 ---
 
 ## 目录
+
 1. [架构总览与核心设计原则](#1-架构总览与核心设计原则)
 2. [技术栈选型与工程目录结构](#2-技术栈选型与工程目录结构)
-3. [数据库 Schema 与状态机设计](#3-数据库-schema-与状态机设计)
+3. [数据库 Schema](#3-数据库-schema)
 4. [统一响应格式与错误码字典](#4-统一响应格式与错误码字典)
-5. [全量 RESTful API 接口契约](#5-全量-restful-api-接口契约)
+5. [RESTful API 接口契约](#5-restful-api-接口契约)
 6. [核心模块技术实现规范](#6-核心模块技术实现规范)
-7. [分步骤工程实施路线图（Phase 1 - Phase 6）](#7-分步骤工程实施路线图phase-1---phase-6)
-8. [生产环境部署与运维指南（Debian + Systemd + Caddy）](#8-生产环境部署与运维指南debian--systemd--caddy)
+7. [工程实施路线图与完成情况](#7-工程实施路线图与完成情况)
+8. [生产环境部署](#8-生产环境部署)
+9. [附录 A：实施偏差记录](#9-附录-a实施偏差记录)
+10. [附录 B：验证命令与验收清单](#10-附录-b验证命令与验收清单)
 
 ---
 
 ## 1. 架构总览与核心设计原则
 
 ### 1.1 核心设计原则
-1. **冷启动零注册门槛（Silent Auto-Provisioning）**：用户通过 APP（WebView 拦截）或 Web 课表（携带 `CASTGC` 换票）获取学校金智 CAS 一次性 `ST` 票据，调用免鉴权直登接口。后端向学校 `serviceValidate` 核销票据后，自动以学号为用户名在 Casdoor 静默建号并打上 `verified_student` 标签，实现“校内认证即建号登录”。
-2. **账号全端化能力交接（Credential Handover）**：用户在用户中心页面免旧密码设置独立登录密码，并一键跳转 Casdoor 原生账号中心（`https://auth2.njust.store/account`）绑定微信、QQ 与个人手机号。此后彻底脱离学校内网依赖，支持全端扫码/账密登录。
-3. **双轨认证与防重放隔离**：除校内直登通道外，为已通过微信/QQ 注册的存量用户提供“CAS 票据补充认证”与“`@njust.edu.cn` 教育邮箱验证码认证”双通道；数据库层通过双 `UNIQUE` 索引严格保证 `1 个 Casdoor 账号 <-> 1 个学号` 的强一致映射。
-4. **开发/生产双模平滑切换**：支持 `SMTP_MOCK_MODE=true` 调试模拟发信（控制台打印 + 响应体回显 `debug_code`），同时支持管理员通过 Web 后台实时热更新 SMTP 配置并发送测试邮件，无需重启服务。
 
-### 1.2 全链路交互时序图
+1. **零注册门槛**：用户从应用内 WebView 或 Web 课表取得学校金智 CAS 一次性票据（`ST-` 开头）后调用直登接口。服务端向学校 `p3/serviceValidate` 核销票据，按学号在 Casdoor 静默建号，写入 `verified_student` 标签，随即签发本服务会话令牌。
+2. **账号能力交接**：用户在用户中心免旧密码设置独立密码，并跳转 Casdoor 账号中心绑定微信、QQ 与手机号。此后可脱离学校内网登录。
+3. **三通道认证与防重放隔离**：校内直登、CAS 票据补认证、教育邮箱验证码补认证三条通道并存。数据库层以 `student_id` 主键与 `casdoor_user` 唯一索引保证「1 个账号中心账号对应 1 个学号」。
+4. **配置分层与热更新**：`.env` 只承载引导配置，进程启动读取一次；CAS 地址、域名白名单、邮箱后缀、SMTP 全套、验证码策略、会话有效期、票据保留时长一律存放在 SQLite 的 `system_settings` 表，由后台接口热更新，写库后立即失效进程内缓存，不依赖重启。
+5. **开源优先**：底层能力全部使用成熟库，不自行实现协议解析、加密算法与邮件传输。
+
+### 1.2 全链路交互时序
+
 ```text
-[用户端: APP / Web 课表 / 浏览器]          [student-verifier (Go)]              [Casdoor (auth2)]         [学校 CAS (ids)]
-        │                                          │                                    │                       │
-        ├── 1. POST /api/auth/campus-login ───────►│                                    │                       │
-        │      (携带 ST 票据与 service URL)         ├── 2. GET /p3/serviceValidate ────────────────────────────►│
-        │                                          │◄── 3. 返回 XML (学号 + 真实姓名) ──────────────────────────┤
-        │                                          │                                    │                       │
-        │                                          ├── 4. 查本地 SQLite student_bindings │                       │
-        │                                          │    ├─ 若不存在: 调用 AddUser ─────►│ (静默建号: Name=学号,  │
-        │                                          │    │  并写入 SQLite 绑定表         │  Tag=verified_student)│
-        │                                          │    └─ 若已存在: 同步/确认绑定状态   │                       │
-        │                                          │                                    │                       │
-        │                                          ├── 5. 签发本服务 HS256 会话令牌      │                       │
-        │                                          ├── 5a. 仅首次建号: 用临时密码尝试 ──►│                       │
-        │                                          │      Password Grant 换取 access_token                       │
-        │◄── 6. 返回 session_token（必需）──────────┤      该步失败不阻断登录              │                       │
-        │      以及 casdoor_access_token（可选）     │                                    │                       │
-        │                                          │                                    │                       │
-        ├── 7. POST /api/user/set-password ───────►├── 8. 调用 UpdateUser 设置新密码 ───►│                       │
-        ├── 9. 跳转 auth2.njust.store/account ─────────────────────────────────────────►│ (官方绑定微信/QQ/手机) │
-
+[用户端]                 [student-verifier]                  [Casdoor]              [学校 CAS]        [SMTP]
+   │                            │                                │                     │                │
+   ├─1. POST /api/auth/campus-login（rawUrl 或 ticket+service）──►│                     │                │
+   │                            ├─2. GET /p3/serviceValidate ───────────────────────►│                │
+   │                            │◄─3. 学号与姓名属性 ────────────────────────────────┤                │
+   │                            ├─4. 写入 campus_tickets（主键冲突即重放）             │                │
+   │                            ├─5. AddUser（不存在时）───────────►│                 │                │
+   │                            ├─6. 签发 HS256 会话令牌            │                 │                │
+   │                            ├─6a. 仅首次建号：Password Grant ──►│（可选，失败不阻断）               │
+   │◄─7. session_token 与可选 casdoor_access_token ────────────────┤                 │                │
+   │                            │                                │                     │                │
+   ├─8. GET /api/auth/login-url ─►├─9. 302 至 Casdoor 授权页 ─────►│                     │                │
+   │                            │◄─10. 回调 code 与 state ────────┤                     │                │
+   │                            ├─11. 换取访问令牌并读取账号名      │                     │                │
+   │                            ├─12. 已绑定：正式会话；未绑定：待补认证会话              │                │
+   │◄─13. 302 至前端，携带一次性换取码 ────────────────────────────┤                 │                │
+   │                            │                                │                     │                │
+   ├─14. POST /api/verify/cas/ticket 或 /api/verify/email/* ──────►│                     │                │
+   │                            ├─15. 建立学号绑定                  │                     │                │
+   │                            ├─16. UpdateUser 回写 Tag 与 Properties ───────────────►│                │
+   │                            ├─17. 重新签发正式会话令牌          │                     │                │
+   │◄─18. 新 session_token ──────┤                                │                     │                │
+   │                            │                                │                     │                │
+   ├─19. POST /api/verify/email/send ───────────────────────────────────────────────────────────────────►│
 ```
 
-### 1.3 会话令牌策略（v2.1 修订）
+### 1.3 会话令牌策略
 
-本服务采用“自有会话令牌 + 可选身份中心令牌”的双令牌模型，替代初版“用临时密码反复重置换取 Casdoor AccessToken”的方案。原因是用户在用户中心改过独立密码后，服务端不掌握明文，任何“先改密码再换票”的做法都会破坏用户已设置的凭证。
+登录态由本服务签发，算法 HS256，密钥来自 `SESSION_SECRET`（不少于 32 字节）。不使用「改写 Casdoor 密码后换票」的做法，原因是用户设置独立密码后服务端不再掌握明文，任何重置都会破坏用户凭证。
 
-1. **自有会话令牌（必需）**：登录态由本服务签发，算法 HS256，密钥来自 `SESSION_SECRET`（不少于 32 字节）。声明包含 `sid`（学号）、`role`（`student` 或 `admin`）、`jti`、`iss`、`iat`、`nbf`、`exp`，有效期取自 `system_settings` 的 `auth.session_ttl_hours`。`/api/me`、`/api/user/set-password`、`/api/verify/*`、`/api/admin/*` 一律只认该令牌。
-2. **可选身份中心令牌**：仅在首次静默建号时，服务端手里存在刚生成的随机初始密码，可顺带调用 Casdoor OAuth2 Password Grant 换取 `casdoor_access_token`，作为附加字段返回给调用方。该字段属于附加能力，换取失败只记录 WARN 日志并跳过，不改变 HTTP 状态与业务码。
-3. **老用户不重置密码**：用户已设置独立密码后，服务端与本次登录均不掌握明文，禁止通过改写 Casdoor 密码换取令牌。此类登录只签发自有会话令牌，返回体中不含 `casdoor_*` 字段。
-4. **令牌不落库**：会话令牌无状态，吊销依赖有效期；轮换 `SESSION_SECRET` 会使存量令牌立即失效。随机初始密码只在本次请求内存中短暂存在，不写入日志、不写入数据库、不写入审计表。
+1. **声明字段**：`sid`（学号）、`role`（`student`、`admin`、`pending`）、`cau`（账号中心账号名，待补认证会话必填）、`jti`、`iss`、`iat`、`nbf`、`exp`。
+2. **有效期**：取自 `system_settings` 的 `auth.session_ttl_hours`，默认 12 小时。校验时允许 30 秒时钟偏移。
+3. **待补认证会话**：`role` 为 `pending`，`sid` 为空，只允许访问 `GET /api/user/profile` 与 `/api/verify/*`。其余需登录的接口返回 403 与错误码 `verification_required`。
+4. **可选身份中心令牌**：仅在首次静默建号时，服务端持有刚生成的随机初始密码，可顺带调用 Casdoor OAuth2 Password Grant 换取访问令牌作为附加字段返回。换取失败只记录告警日志，不改变 HTTP 状态。
+5. **令牌不落库**：会话无状态，吊销依赖有效期；轮换 `SESSION_SECRET` 会使存量令牌立即失效。随机初始密码只在单次请求内存中存在，不写入日志、数据库与审计表。
+
+### 1.4 账号绑定模型
+
+1. `student_profiles.student_id` 为主键，保证一个学号只有一份档案。
+2. `student_profiles.casdoor_user` 建立部分唯一索引（`WHERE casdoor_user <> ''`），保证一个账号中心账号只能绑定一个学号。空字符串表示尚未绑定，不参与唯一性判定。
+3. 校园直登时 `casdoor_user` 写入学号本身（Casdoor 账号名即学号）。已存在非空绑定时，直登不覆盖原值，避免覆盖微信或 QQ 的绑定结果。
+4. OAuth 登录解析学号时先按 `casdoor_user` 查找，未命中再按 `student_id` 查找，以兼容「账号中心账号名即学号」的情形。
+5. 绑定被占用时返回 409 与错误码 `conflict`，消息为「该账号中心账号已绑定其他学号」。
 
 ---
 
 ## 2. 技术栈选型与工程目录结构
 
-### 2.1 技术依赖清单 (`go.mod`)
+### 2.1 技术依赖清单
 
-* **Go 版本**：`go 1.22` 及以上
-* **Web 框架**：`github.com/gin-gonic/gin`
-* **Casdoor SDK**：`github.com/casdoor/casdoor-go-sdk/casdoorsdk`
-* **纯 Go SQLite 驱动**：`modernc.org/sqlite`（无 CGO 依赖，支持跨平台单文件编译）
-* **内存缓存（验证码与限流）**：`github.com/patrickmn/go-cache`
-* **环境变量加载**：`github.com/joho/godotenv`
-* **前端技术栈**：Go `embed` 内嵌单页 `web/index.html`，使用 **Tailwind CSS v3 CDN** + **Alpine.js v3 CDN**
+| 用途 | 依赖 | 版本 |
+| --- | --- | --- |
+| 语言 | Go | 1.23.5 |
+| Web 框架 | `github.com/gin-gonic/gin` | v1.12.0 |
+| 身份中心客户端 | `github.com/casdoor/casdoor-go-sdk` | v1.63.0 |
+| SQLite 驱动 | `modernc.org/sqlite` | v1.64.0（纯 Go，无 CGO） |
+| 进程内缓存 | `github.com/patrickmn/go-cache` | v2.1.0 |
+| 引导配置加载 | `github.com/joho/godotenv` | v1.5.1 |
+| 会话令牌 | `github.com/golang-jwt/jwt/v5` | v5.4.0 |
+| 前端 | Vue 3 全局构建版与 Tailwind CSS Play CDN | 通过 `go:embed` 内嵌单文件 |
 
-### 2.2 完整工程目录树
+依赖下载使用 `GOPROXY=https://goproxy.cn,direct`。
+
+### 2.2 工程目录结构
 
 ```text
 student-verifier/
-├── main.go                     # 程序入口：初始化配置/DB/SDK、注册路由与中间件、优雅停机
-├── config.go                   # 静态环境变量加载、多行/单行 PEM 证书兼容解析、白名单解析
-├── db.go                       # SQLite WAL 初始化、建表迁移、绑定关系 CRUD、动态配置读写
-├── middleware.go               # JWT 鉴权中间件、管理员权限校验中间件、请求限流与 CORS 配置
-├── response.go                 # 统一 JSON 响应结构与标准业务错误码定义
-├── casdoor_client.go           # Casdoor SDK 封装：静默建号、老用户免密代签 Token、属性回写、设密
-├── verifier_cas.go             # 金智 CAS 3.0/2.0 serviceValidate 验票、Host 校验、raw_url 解析
-├── verifier_email.go           # @njust.edu.cn 邮箱正则校验、验证码缓存、Mock 与真实 SMTP 发送器
-├── handlers_auth.go            # 认证相关路由处理器 (/campus-login, /login-url, /callback, /me)
-├── handlers_verify.go          # 核验与设密路由处理器 (/verify/cas/ticket, /verify/email/*, /set-password)
-├── handlers_admin.go           # 管理员路由处理器 (/admin/smtp GET/POST, /admin/smtp/test POST)
-├── verifier_cas_test.go        # 单元测试：CAS 3.0/2.0 XML 解析、错误票据处理、raw_url 拆分
-├── verifier_email_test.go      # 单元测试：教育邮箱正则边界测试、Mock 模式发送与防重放验证
-├── web/
-│   └── index.html              # 校园用户中心与管理员 SMTP 配置后台单页 (Tailwind + Alpine.js)
+├── main.go                         入口：加载配置、迁移、装配依赖、优雅停机、小时级清理任务
+├── main_test.go                    入口级测试：优雅停机等待在途请求
+├── internal/
+│   ├── config/config.go            引导配置加载与校验，产出 SettingsSeed
+│   ├── db/
+│   │   ├── db.go                   SQLite 打开参数与版本化迁移
+│   │   └── time.go                 全库统一的 RFC3339 时间文本
+│   ├── logger/logger.go            slog JSON 日志
+│   ├── settings/settings.go        运行期配置读写、校验、缓存与脱敏
+│   ├── store/
+│   │   ├── store.go                数据访问入口与领域错误
+│   │   ├── profile.go              学生档案、票据核销、学号绑定
+│   │   ├── verification.go         邮箱验证码
+│   │   └── audit.go                审计日志
+│   ├── cas/client.go               CAS 3.0 票据核销，JSON 与 XML 双格式解析
+│   ├── identity/
+│   │   ├── provider.go             身份中心接口与可选能力接口
+│   │   └── casdoor.go              Casdoor 实现：建号、设密、换票、OAuth 换取、属性回写
+│   ├── auth/token.go               HS256 会话令牌签发与校验
+│   ├── mail/sender.go              SMTP 发送器与 Mock 模式
+│   └── httpapi/
+│       ├── router.go               路由表与依赖装配
+│       ├── middleware.go           请求标识、日志、恢复、安全头、CORS、鉴权、角色校验
+│       ├── response.go             统一响应信封与错误码
+│       ├── handlers.go             直登、档案、设密、邮箱验证码
+│       ├── verify.go               CAS 票据补认证
+│       ├── ticket.go               票据入参解析（rawUrl 拆票）
+│       ├── oauth.go                Casdoor OAuth2 授权、回调与换取
+│       ├── admin.go                配置管理与概览
+│       └── static.go               内嵌前端资源
+├── web/index.html                  Vue 3 单页前端
 ├── deploy/
-│   ├── student-verifier.service # Systemd 守护进程单元文件模板
-│   └── Caddyfile.example       # Caddy 反向代理配置模板
-├── .env.example                # 完整环境变量配置模板
+│   ├── student-verifier.service    systemd 单元
+│   ├── Caddyfile.example           Caddy 反向代理示例
+│   └── README.md                   部署与运维说明
+├── docs/DESIGN_AND_SPEC.md         本文件
+├── env/.env                        本地引导配置（不纳入版本控制）
+├── .env.example                    引导配置模板
 └── go.mod
-
 ```
 
 ---
 
-## 3. 数据库 Schema 与状态机设计
+## 3. 数据库 Schema
 
-### 3.1 SQLite 初始化参数（`db.go`）
-
-打开数据库连接后必须立即执行以下 Pragma 优化并发读写性能与数据一致性：
+### 3.1 连接参数
 
 ```sql
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
-
 ```
 
-### 3.2 表结构定义
+连接池固定为单连接（`SetMaxOpenConns(1)`），SQLite 写入本身串行，多连接只会引入 `SQLITE_BUSY` 抖动。
 
-#### 表 1：`student_bindings`（学生身份强绑定表）
+### 3.2 表结构
 
-```sql
-CREATE TABLE IF NOT EXISTS student_bindings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    casdoor_user_id TEXT NOT NULL UNIQUE, -- Casdoor 唯一标识，格式: <org>/<username>，如 built-in/2026000001
-    student_id TEXT NOT NULL UNIQUE,      -- 纯学号，全局唯一防重放刷绑
-    real_name TEXT NOT NULL DEFAULT '',   -- CAS 返回的真实姓名（邮箱认证时为空）
-    verify_method TEXT NOT NULL,          -- 认证来源: 'campus_sso' | 'cas_ticket' | 'edu_email'
-    verified_email TEXT NOT NULL DEFAULT '', -- 邮箱认证时记录完整邮箱，如 2026000001@njust.edu.cn
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+迁移由 `schema_migrations` 表记录版本，按序执行，已执行版本跳过。
 
-CREATE INDEX IF NOT EXISTS idx_bindings_student_id ON student_bindings(student_id);
-CREATE INDEX IF NOT EXISTS idx_bindings_casdoor_user_id ON student_bindings(casdoor_user_id);
+#### 表 1：`system_settings`（运行期配置）
 
-```
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `key` | TEXT 主键 | 配置键，点分命名 |
+| `value` | TEXT NOT NULL | 配置值，统一按文本存储 |
+| `updated_at` | TEXT NOT NULL | 最后更新时间，RFC3339 |
 
-#### 表 2：`system_settings`（动态系统配置表，支持热更新）
+配置键与默认值：
 
-```sql
-CREATE TABLE IF NOT EXISTS system_settings (
-    setting_key TEXT PRIMARY KEY,
-    setting_value TEXT NOT NULL,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+| 键 | 默认值 | 说明 |
+| --- | --- | --- |
+| `cas.base_url` | `https://ids.njust.edu.cn/authserver` | 学校 CAS 基地址 |
+| `cas.allowed_hosts` | `bkjw.njust.edu.cn,ehall2.njust.edu.cn` | 允许核销的 service 域名，逗号分隔 |
+| `email.allowed_suffix` | `@njust.edu.cn` | 教育邮箱后缀 |
+| `smtp.host` | 空 | SMTP 服务器 |
+| `smtp.port` | `465` | SMTP 端口 |
+| `smtp.username` | 空 | SMTP 账号 |
+| `smtp.password` | 空 | SMTP 授权码，接口层固定脱敏 |
+| `smtp.from` | 空 | 发件人显示名与地址 |
+| `smtp.mock_enabled` | `false` | Mock 发信开关，开启后只写日志不投递 |
+| `auth.session_ttl_hours` | `12` | 会话有效期，单位小时 |
+| `auth.email_code_ttl_minutes` | `10` | 验证码有效期，单位分钟 |
+| `auth.email_code_max_attempts` | `5` | 单条验证码最大校验次数 |
+| `auth.email_code_cooldown_seconds` | `60` | 同一学号发码冷却，单位秒 |
+| `security.ticket_retention_hours` | `72` | 票据记录保留时长，单位小时 |
 
-```
+#### 表 2：`student_profiles`（学生档案）
 
-**预置配置键说明**：
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `student_id` | TEXT 主键 | 学号 |
+| `cas_account` | TEXT NOT NULL DEFAULT '' | CAS 返回的账号 |
+| `email` | TEXT NOT NULL DEFAULT '' | 教育邮箱 |
+| `casdoor_user` | TEXT NOT NULL DEFAULT '' | 已绑定的账号中心账号名 |
+| `email_verified` | INTEGER NOT NULL DEFAULT 0 | 邮箱是否已验证 |
+| `first_login_at` | TEXT NOT NULL | 首次建档时间 |
+| `last_login_at` | TEXT NOT NULL | 最近登录时间 |
+| `login_count` | INTEGER NOT NULL DEFAULT 0 | 登录次数 |
 
-| Key | 类型 | 默认值示例 | 说明 |
-| --- | --- | --- | --- |
-| `smtp_mock_mode` | string (`"true"`/`"false"`) | `"true"` | 是否开启调试模拟发信 |
-| `smtp_host` | string | `"smtp.exmail.qq.com"` | SMTP 服务器域名 |
-| `smtp_port` | string | `"465"` | SMTP 端口号 |
-| `smtp_encryption` | string | `"ssl"` | 加密协议：`ssl`（隐式 TLS）、`starttls`、`none` |
-| `smtp_user` | string | `"noreply@njust.store"` | SMTP 登录用户名 |
-| `smtp_pass` | string | `""` | SMTP 密码或授权码 |
-| `smtp_from` | string | `"南理工校园账号中心 <noreply@njust.store>"` | 发件人展示信息 |
+索引：`CREATE UNIQUE INDEX idx_student_profiles_casdoor_user ON student_profiles(casdoor_user) WHERE casdoor_user <> ''`。
 
-#### 表 3：`audit_logs`（关键操作审计日志表）
+#### 表 3：`campus_tickets`（票据核销记录）
 
-```sql
-CREATE TABLE IF NOT EXISTS audit_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    casdoor_user_id TEXT NOT NULL DEFAULT '',
-    student_id TEXT NOT NULL DEFAULT '',
-    action TEXT NOT NULL,                 -- 'CAMPUS_LOGIN' | 'VERIFY_CAS' | 'VERIFY_EMAIL' | 'SET_PASSWORD' | 'UPDATE_SMTP'
-    client_ip TEXT NOT NULL DEFAULT '',
-    detail TEXT NOT NULL DEFAULT '',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ticket_hash` | TEXT 主键 | `SHA256(ticket + "|" + service)` |
+| `student_id` | TEXT NOT NULL | 核销得到的学号 |
+| `service` | TEXT NOT NULL | 核销使用的 service |
+| `client_ip` | TEXT NOT NULL | 来源地址 |
+| `consumed_at` | TEXT NOT NULL | 核销时间 |
 
-```
+索引：`idx_campus_tickets_consumed_at`。主键冲突即判定为重放，返回 409。
+
+#### 表 4：`email_verifications`（邮箱验证码）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | INTEGER 主键自增 | 记录标识 |
+| `student_id` | TEXT NOT NULL | 学号 |
+| `email` | TEXT NOT NULL | 接收验证码的邮箱 |
+| `purpose` | TEXT NOT NULL | 用途，当前仅 `email_verify` |
+| `code_hash` | TEXT NOT NULL | `SHA256(code + "|" + 学号 + "|" + purpose)` |
+| `attempts` | INTEGER NOT NULL DEFAULT 0 | 已校验次数 |
+| `expires_at` | TEXT NOT NULL | 过期时间 |
+| `consumed_at` | TEXT 可空 | 消费时间，非空表示已使用 |
+| `created_at` | TEXT NOT NULL | 创建时间 |
+
+索引：`idx_email_verifications_student(student_id, purpose, created_at DESC)`。
+
+#### 表 5：`audit_logs`（审计日志）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | INTEGER 主键自增 | 记录标识 |
+| `event` | TEXT NOT NULL | 事件名 |
+| `student_id` | TEXT NOT NULL DEFAULT '' | 相关学号 |
+| `client_ip` | TEXT NOT NULL DEFAULT '' | 来源地址 |
+| `detail` | TEXT NOT NULL DEFAULT '' | 补充信息，不得包含密码、授权码与验证码 |
+| `created_at` | TEXT NOT NULL | 事件时间 |
+
+索引：`idx_audit_logs_created_at`。
+
+#### 表 6：`schema_migrations`（迁移版本）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `version` | INTEGER 主键 | 版本号 |
+| `name` | TEXT NOT NULL | 迁移名称 |
+| `applied_at` | TEXT NOT NULL | 执行时间 |
+
+### 3.3 迁移版本
+
+| 版本 | 名称 | 内容 |
+| --- | --- | --- |
+| 1 | 初始表结构 | 建立上述六张表与索引 |
+| 2 | 账号中心账号唯一约束 | 先消解历史重复（同一账号仅保留最早建档的一行，其余置空），再建立 `casdoor_user` 部分唯一索引 |
 
 ---
 
 ## 4. 统一响应格式与错误码字典
 
-### 4.1 统一 JSON 响应结构（`response.go`）
+### 4.1 统一 JSON 响应结构
 
-所有 HTTP API 均返回 HTTP 200（鉴权失败返回 HTTP 401/403，限流返回 HTTP 429），业务状态通过 `code` 字段区分：
+所有接口返回同一信封，成功与失败互斥。
 
 ```json
-{
-  "code": 0,
-  "message": "ok",
-  "data": { ... }
-}
-
+{"ok": true, "data": {"...": "..."}}
 ```
+
+```json
+{"ok": false, "error": {"code": "invalid_request", "message": "请求体格式错误"}}
+```
+
+约定：
+
+1. `data` 仅在成功时出现，`error` 仅在失败时出现。
+2. `message` 为可直接展示给终端用户的中文短句。
+3. 请求体上限 1 MB，JSON 解码启用 `DisallowUnknownFields`，出现未声明字段即报错。
+4. 每个响应带 `X-Request-Id` 头，与日志中的 `request_id` 一致。
 
 ### 4.2 业务错误码字典
 
-| 错误码 (`code`) | 常量名 | 含义说明 | 前端处理建议 |
-| --- | --- | --- | --- |
-| `0` | `ErrOK` | 请求成功 | 正常渲染 `data` |
-| `40001` | `ErrInvalidParams` | 请求参数缺失或格式错误（如 URL 缺少 `ticket` 参数） | 提示检查输入格式 |
-| `40002` | `ErrUntrustedCASHost` | `service` 域名不在 `ALLOWED_CAS_HOSTS` 白名单内 | 拒绝请求并提示非官方授权域名 |
-| `40003` | `ErrCASTicketInvalid` | 学校 CAS 验票失败（票据已过期、已被消费或伪造） | 提示重新获取最新票据 |
-| `40004` | `ErrInvalidEduEmail` | 邮箱不符合 `@njust.edu.cn` 后缀规范 | 提示必须使用南理工教育邮箱 |
-| `40005` | `ErrEmailCodeInvalid` | 邮箱验证码错误或已过期 | 提示重新输入或重发 |
-| `40006` | `ErrWeakPassword` | 独立密码长度不足 8 位或复杂度不符合要求 | 提示密码至少 8 位且包含字母和数字 |
-| `40101` | `ErrUnauthorized` | 缺少或无效的 Casdoor JWT Token | 清除本地 Token 并引导重新登录 |
-| `40301` | `ErrForbiddenAdmin` | 非管理员账号尝试访问 `/api/admin/*` 接口 | 隐藏管理面板并提示无权限 |
-| `40901` | `ErrStudentAlreadyBound` | 该学号已被其他账号绑定（防一证多刷） | 提示学号已被占用，引导用原账号登录 |
-| `40902` | `ErrAccountAlreadyBound` | 当前账号已绑定过学号，不可重复绑定 | 刷新用户状态展示已绑定学号 |
-| `42901` | `ErrRateLimited` | 触发 60 秒发信冷却或 IP 频率限制 | 展示倒计时禁用发送按钮 |
-| `50001` | `ErrCasdoorUpstream` | 调用 Casdoor SDK / 接口异常 | 提示认证中心服务暂不可用，请稍后重试 |
-| `50002` | `ErrSMTPDelivery` | 真实 SMTP 服务器连接或投递失败 | 提示邮件发送失败并记录详细错误日志 |
+| 错误码 | 常配 HTTP 状态 | 含义 |
+| --- | --- | --- |
+| `invalid_request` | 400 | 入参缺失、格式错误或校验未通过 |
+| `unauthorized` | 401 | 缺少令牌、令牌无效或过期 |
+| `verification_required` | 403 | 会话尚未绑定学号，需先完成补认证 |
+| `forbidden` | 403 | 权限不足，或票据学号与当前账号不一致 |
+| `not_found` | 404 | 资源或接口不存在 |
+| `conflict` | 409 | 票据重放，或账号中心账号已被其他学号占用 |
+| `rate_limited` | 429 | 触发限流或发码冷却 |
+| `upstream_failed` | 502 | 学校 CAS、账号中心或 SMTP 侧失败 |
+| `internal_error` | 500 | 服务内部错误 |
+| `unhealthy` | 503 | 仅用于 `/healthz`，数据库不可用 |
+
+### 4.3 限流阈值
+
+| 场景 | 阈值 | 维度 |
+| --- | --- | --- |
+| 校内直登与票据补认证 | 30 次每分钟 | 来源地址 |
+| 设置密码 | 10 次每 10 分钟 | 学号 |
+| 发送验证码 | 5 次每小时 | 学号 |
+| 发送验证码冷却 | 由 `auth.email_code_cooldown_seconds` 控制，默认 60 秒 | 学号 |
 
 ---
 
-## 5. 全量 RESTful API 接口契约
+## 5. RESTful API 接口契约
 
-### 5.1 公开接口（无需携带 Token）
+### 5.1 服务级接口
 
-#### 1. `POST /api/auth/campus-login` —— 校内 CAS 票据一键直登（静默建号 + 认证）
+#### 1. `GET /healthz`
 
-* **Request Body**（二选一传入）：
+无需令牌。返回服务与数据库连通状态。
+
 ```json
-{
-  "raw_url": "[https://bkjw.njust.edu.cn/cas_ticket_trap_404?ticket=ST-123456-abcdefg](https://bkjw.njust.edu.cn/cas_ticket_trap_404?ticket=ST-123456-abcdefg)"
-}
-
+{"ok": true, "data": {"status": "ok", "version": "0.5.0", "uptimeSeconds": 3600, "time": "2025-12-10T12:00:00Z"}}
 ```
 
+数据库不可用时返回 503，`error.code` 为 `unhealthy`。
 
-或：
+#### 2. `GET /`
+
+无需令牌。返回内嵌前端单页 `web/index.html`，`Content-Type` 为 `text/html; charset=utf-8`。
+
+### 5.2 认证接口
+
+#### 3. `POST /api/auth/campus-login`
+
+无需令牌。核销学校 CAS 票据，静默建号并签发会话令牌。
+
+请求体，两种写法择一：
+
 ```json
-{
-  "ticket": "ST-123456-abcdefg",
-  "service": "[https://bkjw.njust.edu.cn/cas_ticket_trap_404](https://bkjw.njust.edu.cn/cas_ticket_trap_404)"
-}
-
+{"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-123456"}
 ```
 
+```json
+{"ticket": "ST-123456", "service": "https://bkjw.njust.edu.cn/index"}
+```
 
-* **Response (`code: 0`)**：
+`rawUrl` 与 `raw_url` 两种字段名均接受。同时提供回跳地址与显式字段时，以回跳地址为准，显式字段只做一致性校验，冲突返回 400。
+
+响应：
+
 ```json
 {
-  "code": 0,
-  "message": "登录成功",
+  "ok": true,
   "data": {
-    "session_token": "eyJhbGciOiJIUzI1NiIs...",
-    "token_type": "Bearer",
-    "expires_in": 43200,
-    "is_new_user": true,
-    "student_id": "2026000001",
-    "real_name": "张三",
-    "casdoor_access_token": "eyJhbGciOiJSUzI1NiIs...",
-    "casdoor_token_type": "Bearer",
-    "casdoor_expires_in": 604800
+    "token": "eyJhbGciOiJIUzI1NiIs...",
+    "tokenType": "Bearer",
+    "expiresAt": "2025-12-10T22:00:00Z",
+    "isNewUser": true,
+    "student": {"studentId": "2026000001", "email": "2026000001@njust.edu.cn", "emailVerified": false, "role": "student"},
+    "accountCenterUrl": "https://auth2.njust.store/account",
+    "casdoorAccessToken": "仅首次建号且换取成功时出现",
+    "casdoorTokenType": "Bearer",
+    "casdoorExpiresIn": 7199
   }
 }
-
 ```
 
+失败场景：service 不在白名单返回 400；票据无效或已使用返回 401；票据重放返回 409；账号中心不可用返回 502。
 
+#### 4. `GET /api/auth/login-url`
 
-* **字段说明**：
-  * `session_token` 为本服务签发的 HS256 会话令牌，所有需要登录态的接口只认此令牌，请求头写法 `Authorization: Bearer <session_token>`。
-  * `casdoor_access_token`、`casdoor_token_type`、`casdoor_expires_in` 为可选字段，仅在该学号首次静默建号、且用临时随机密码向 Casdoor 换取成功时出现。
-  * 换取失败、或该学号已存在时，三个 `casdoor_*` 字段整体不出现，`code` 仍为 `0`，登录流程不受影响。
+无需令牌。返回账号中心授权地址，同时登记一次性授权状态。
 
-#### 2. `GET /api/auth/login-url` —— 获取标准 Casdoor OAuth2 授权跳转地址
+```json
+{"ok": true, "data": {"authorizeUrl": "https://auth2.njust.store/login/oauth/authorize?client_id=...&state=...", "expiresIn": 600}}
+```
 
-* **Query Params**：`?redirect_uri=http://localhost:8080/api/auth/callback`（可选，默认使用 `PUBLIC_BASE_URL + "/api/auth/callback"`）
-* **Response (`code: 0`)**：
+`authorizeUrl` 中的 `redirect_uri` 由 `PUBLIC_BASE_URL` 拼接为 `{PUBLIC_BASE_URL}/api/auth/callback`，必须与账号中心应用登记的重定向地址一致。授权状态有效期 600 秒，一次性。
+
+#### 5. `GET /api/auth/callback`
+
+由账号中心重定向到浏览器，不返回 JSON。
+
+成功时 302 至 `{PUBLIC_BASE_URL}/?oauthCode=<一次性换取码>`，失败时 302 至 `{PUBLIC_BASE_URL}/?oauthError=<错误说明>`。一次性换取码有效期 60 秒，只能使用一次。
+
+错误说明取值：账号中心返回错误、回调参数不完整、授权状态已失效、账号中心登录失败。令牌不进入跳转地址。
+
+#### 6. `POST /api/auth/oauth-exchange`
+
+无需令牌。用一次性换取码取回登录态。
+
+```json
+{"code": "一次性换取码"}
+```
+
+已绑定学号时返回正式会话：
+
 ```json
 {
-  "code": 0,
-  "message": "ok",
+  "ok": true,
   "data": {
-    "login_url": "[https://auth2.njust.store/login/oauth/authorize?client_id=407ce655435bcc16e61f&response_type=code&redirect_uri=...&scope=read&state=](https://auth2.njust.store/login/oauth/authorize?client_id=407ce655435bcc16e61f&response_type=code&redirect_uri=...&scope=read&state=)..."
+    "token": "eyJhbGciOiJIUzI1NiIs...",
+    "tokenType": "Bearer",
+    "expiresAt": "2025-12-10T22:00:00Z",
+    "pending": false,
+    "student": {"studentId": "2026000001", "email": "2026000001@njust.edu.cn", "emailVerified": false, "role": "student"},
+    "casdoorUser": "wechat_abc123",
+    "accountCenterUrl": "https://auth2.njust.store/account"
   }
 }
-
 ```
 
+未绑定学号时返回待补认证会话，`pending` 为 `true`，`student` 为 `null`：
 
+```json
+{"ok": true, "data": {"token": "...", "tokenType": "Bearer", "expiresAt": "...", "pending": true, "student": null, "casdoorUser": "wechat_abc123", "accountCenterUrl": "..."}}
+```
 
-#### 3. `GET /api/auth/callback` —— OAuth2 回调换取 Token 并重定向前端
+换取码不存在、已使用或已过期时返回 400。
 
-* **Query Params**：`?code=xxxx&state=xxxx`
-* **行为**：后端调用 `casdoorsdk.GetOAuthToken(code, state)` 获取 `access_token`，执行 HTTP `302 Found` 重定向至 `/#access_token=<token>&refresh_token=<refresh_token>`。
+### 5.3 用户接口
 
-#### 4. `GET /api/system/public-info` —— 获取公开系统状态（供前端初始化渲染）
+以下接口需要请求头 `Authorization: Bearer <token>`。
 
-* **Response (`code: 0`)**：
+#### 7. `GET /api/user/profile`
+
+已绑定学号时：
+
 ```json
 {
-  "code": 0,
-  "message": "ok",
+  "ok": true,
   "data": {
-    "smtp_mock_mode": true,
-    "allowed_email_suffix": "@njust.edu.cn",
-    "casdoor_account_url": "[https://auth2.njust.store/account](https://auth2.njust.store/account)"
+    "pending": false,
+    "student": {"studentId": "2026000001", "email": "2026000001@njust.edu.cn", "emailVerified": true, "role": "student"},
+    "casdoorUser": "2026000001",
+    "account": {"centerUrl": "https://auth2.njust.store/account", "casdoorUser": "2026000001"},
+    "bindings": {"casBound": true, "emailBound": true}
   }
 }
-
 ```
 
+待补认证会话：
 
+```json
+{"ok": true, "data": {"pending": true, "student": null, "casdoorUser": "wechat_abc123", "account": {"centerUrl": "...", "casdoorUser": "wechat_abc123"}, "bindings": {"casBound": false, "emailBound": false}}}
+```
 
----
+`bindings.casBound` 表示存在 CAS 账号记录，`bindings.emailBound` 表示教育邮箱已验证。`student.role` 取值 `student` 或 `admin`。
 
-### 5.2 用户态接口（需 Header `Authorization: Bearer <access_token>`）
+#### 8. `POST /api/user/set-password`
 
-#### 5. `GET /api/me` —— 获取当前用户档案、认证状态与第三方绑定详情
+已绑定学号的会话方可调用，待补认证会话返回 403 与 `verification_required`。
 
-* **Response (`code: 0`)**：
+```json
+{"password": "abc12345", "confirmPassword": "abc12345"}
+```
+
+密码规则：长度 8 到 72 个字符，不含空白字符，不等于学号，同时包含字母与数字。
+
+```json
+{"ok": true, "data": {"passwordSet": true, "message": "站内密码已更新，可使用学号与密码登录账号中心"}}
+```
+
+### 5.4 补认证接口
+
+#### 9. `POST /api/verify/cas/ticket`
+
+已绑定会话用于复核，待补认证会话用于建立绑定。请求体与接口 3 相同。
+
+响应：
+
 ```json
 {
-  "code": 0,
-  "message": "ok",
+  "ok": true,
   "data": {
-    "casdoor_user_id": "built-in/2026000001",
-    "username": "2026000001",
-    "display_name": "张三",
-    "avatar": "[https://cdn.casbin.org/img/casbin.svg](https://cdn.casbin.org/img/casbin.svg)",
-    "email": "2026000001@njust.edu.cn",
-    "phone": "",
-    "is_admin": true,
-    "is_verified": true,
-    "student_id": "2026000001",
-    "real_name": "张三",
-    "verify_method": "campus_sso",
-    "has_custom_password": false,
-    "bound_wechat": false,
-    "bound_qq": false,
-    "casdoor_account_url": "[https://auth2.njust.store/account](https://auth2.njust.store/account)"
+    "token": "新会话令牌",
+    "tokenType": "Bearer",
+    "expiresAt": "2025-12-10T22:00:00Z",
+    "student": {"studentId": "2026000002", "email": "2026000002@njust.edu.cn", "emailVerified": false, "role": "student"},
+    "casdoorSynced": true,
+    "isNewUser": false
   }
 }
-
 ```
 
+1. 返回的 `token` 必须覆盖本地旧令牌，待补认证会话由此升级为正式会话。
+2. `casdoorSynced` 表示是否成功回写账号中心的 `Tag` 与 `Properties`，失败不影响本地绑定。
+3. 已绑定会话提交的票据学号必须与当前学号一致，否则返回 403。
+4. 票据重放返回 409；账号中心账号已被其他学号占用返回 409；票据无效返回 401。
 
+#### 10. `POST /api/verify/email/send`
 
-#### 6. `POST /api/user/set-password` —— 免旧密码设置/修改独立站内密码
-
-* **Request Body**：
 ```json
-{
-  "new_password": "Njust2026Password"
-}
-
+{"studentId": "2026000001", "email": "2026000001@njust.edu.cn"}
 ```
 
+已绑定会话可省略两个字段，服务端按令牌中的学号与 `email.allowed_suffix` 推导；待补认证会话必须提供 `studentId`。显式提供的邮箱必须满足「本地部分等于学号，后缀等于配置后缀」。
 
-* **Response (`code: 0`)**：
+```json
+{"ok": true, "data": {"expiresIn": 600, "email": "2***@njust.edu.cn"}}
+```
+
+冷却期内返回 429，并带 `Retry-After` 头。
+
+#### 11. `POST /api/verify/email/confirm`
+
+```json
+{"studentId": "2026000001", "code": "123456"}
+```
+
+待补认证会话必须提供 `studentId`。已绑定会话的响应：
+
+```json
+{"ok": true, "data": {"emailVerified": true, "email": "2***@njust.edu.cn", "casdoorSynced": true}}
+```
+
+待补认证会话额外返回升级后的令牌与档案：
+
+```json
+{"ok": true, "data": {"emailVerified": true, "email": "2***@njust.edu.cn", "casdoorSynced": true, "token": "...", "tokenType": "Bearer", "expiresAt": "...", "student": {"studentId": "2026000003", "email": "...", "emailVerified": true, "role": "student"}}}
+```
+
+验证码错误累加校验次数，达到 `auth.email_code_max_attempts` 后返回 429；验证码过期或已使用返回 400。
+
+### 5.5 管理员接口
+
+需要 `role` 为 `admin` 的会话，由 `ADMIN_STUDENT_IDS` 判定。
+
+#### 12. `GET /api/admin/settings`
+
+```json
+{"ok": true, "data": {"items": [{"key": "smtp.host", "value": "smtp.exmail.qq.com", "secret": false, "updatedAt": "2025-12-10T12:00:00Z"}], "editableKeys": ["auth.email_code_cooldown_seconds", "..."]}}
+```
+
+`smtp.password` 的 `value` 固定返回 `******`，`secret` 为 `true`。
+
+#### 13. `PUT /api/admin/settings`
+
+```json
+{"items": {"smtp.host": "smtp.exmail.qq.com", "auth.session_ttl_hours": "24"}}
+```
+
+```json
+{"ok": true, "data": {"items": ["..."], "updated": ["auth.session_ttl_hours", "smtp.host"]}}
+```
+
+1. 单次最多更新 32 个配置项。
+2. 每个键写库前做类型与取值校验，任一失败整批回滚。
+3. 密钥类字段提交空字符串表示保持原值。
+4. 写入成功后立即失效进程内缓存，下一个请求即生效。
+
+#### 14. `GET /api/admin/settings/catalog`
+
+```json
+{"ok": true, "data": {"catalog": [{"key": "smtp.host", "label": "SMTP 服务器", "group": "SMTP"}]}}
+```
+
+#### 15. `POST /api/admin/settings/smtp-test`
+
+```json
+{"to": "someone@example.com"}
+```
+
+```json
+{"ok": true, "data": {"sent": true, "mock": false, "latencyMs": 218}}
+```
+
+`mock` 为 `true` 表示当前处于 Mock 发信状态，邮件未真实投递。
+
+#### 16. `GET /api/admin/overview`
+
 ```json
 {
-  "code": 0,
-  "message": "独立登录密码设置成功",
+  "ok": true,
   "data": {
-    "has_custom_password": true
+    "students": 12,
+    "events24h": 30,
+    "uptimeSeconds": 3600,
+    "recentAudits": [{"id": 1, "event": "campus_login", "studentId": "2026000001", "clientIp": "10.0.0.1", "detail": "new_user=true", "createdAt": "2025-12-10T12:00:00Z"}],
+    "config": {"casBaseUrl": "...", "allowedHosts": ["..."], "emailSuffix": "@njust.edu.cn", "smtpHost": "...", "smtpPort": 465, "smtpUsername": "...", "smtpPassword": "true", "smtpMock": false, "sessionHours": 12, "codeTtlMinute": 10}
   }
 }
-
 ```
 
-
-
-#### 7. `POST /api/verify/cas/ticket` —— 存量用户提交 CAS 票据补充核验
-
-* **Request Body**：同 `/api/auth/campus-login`（传入 `raw_url` 或 `ticket + service`）。
-* **Response (`code: 0`)**：返回更新后的学生绑定状态与 `student_id`。
-
-#### 8. `POST /api/verify/email/send` —— 发送教育邮箱验证码
-
-* **Request Body**：
-```json
-{
-  "email": "2026000001@njust.edu.cn"
-}
-
-```
-
-
-* **Response (`code: 0`)**：
-```json
-{
-  "code": 0,
-  "message": "验证码已发送",
-  "data": {
-    "cooldown_seconds": 60,
-    "mock_mode": true,
-    "debug_code": "839201"
-  }
-}
-
-```
-
-
-*(注：当 `smtp_mock_mode` 为 `false` 时，不返回 `debug_code` 字段)*
-
-#### 9. `POST /api/verify/email/confirm` —— 核销教育邮箱验证码并完成学籍绑定
-
-* **Request Body**：
-```json
-{
-  "email": "2026000001@njust.edu.cn",
-  "code": "839201"
-}
-
-```
-
-
-* **Response (`code: 0`)**：返回绑定成功的 `student_id` 与更新状态。
-
----
-
-### 5.3 管理员接口（需管理员权限 JWT）
-
-#### 10. `GET /api/admin/smtp` —— 读取当前生效的 SMTP 配置（密码脱敏）
-
-* **Response (`code: 0`)**：
-```json
-{
-  "code": 0,
-  "message": "ok",
-  "data": {
-    "mock_mode": true,
-    "host": "smtp.exmail.qq.com",
-    "port": 465,
-    "encryption": "ssl",
-    "user": "noreply@njust.store",
-    "has_password": true,
-    "from": "南理工校园账号中心 <noreply@njust.store>"
-  }
-}
-
-```
-
-
-
-#### 11. `POST /api/admin/smtp` —— 热更新 SMTP 配置（持久化至 SQLite 并即时刷新内存）
-
-* **Request Body**：
-```json
-{
-  "mock_mode": false,
-  "host": "smtp.exmail.qq.com",
-  "port": 465,
-  "encryption": "ssl",
-  "user": "noreply@njust.store",
-  "pass": "",
-  "from": "南理工校园账号中心 <noreply@njust.store>"
-}
-
-```
-
-
-*(约定：`pass` 传入空字符串 `""` 时，保留数据库中原有的 SMTP 密码不覆盖；传入非空字符串则更新密码)*
-
-#### 12. `POST /api/admin/smtp/test` —— 发送测试邮件验证连通性
-
-* **Request Body**：
-```json
-{
-  "to_email": "admin@njust.edu.cn"
-}
-
-```
-
-
-* **Response**：成功返回 `code: 0`；失败返回 `code: 50002` 及底层 SMTP 握手/认证报错文本（如 `535 Error: authentication failed`）。
+`config.smtpPassword` 是字符串形式的布尔值，表示是否已设置授权码。
 
 ---
 
 ## 6. 核心模块技术实现规范
 
-### 6.1 `casdoor_client.go` 关键实现细节
+### 6.1 Casdoor 集成
 
-1. **证书多行/单行兼容加载**：
-读取 `CASDOOR_CERTIFICATE` 时，自动执行 `strings.ReplaceAll(rawCert, `\n`, "\n")`，确保无论在 `.env` 中写单行 `\n` 转义还是直接贴多行 PEM 块都能被 `casdoorsdk.InitConfig` 正常解析。
-2. **登录时的 Token 签发机制（v2.1 修订）**：
-* **会话令牌**：无论新用户还是老用户，`campus-login` 成功后统一签发本服务 HS256 会话令牌，规则见 1.3 节，有效期取自 `auth.session_ttl_hours`。
-* **首次静默建号**：后端生成 32 位随机初始密码 `initPass` 调用 `casdoorsdk.AddUser`，随后用该密码调用 Casdoor OAuth2 Password Grant（`grant_type=password`、`client_id`、`client_secret`、`username=学号`、`password=initPass`）尝试换取 `access_token`。换取成功时作为可选字段 `casdoor_access_token` 返回，失败只记 WARN 日志并跳过。
-* **老用户边界处理（禁止重置换票）**：该学号已存在时，服务端不掌握其密码。禁止使用 `casdoorsdk.UpdateUser` 改写密码后再换票，也禁止调用管理员接口强签发。此类登录只签发自有会话令牌，返回体不含 `casdoor_*` 字段，用户已设置的独立密码保持不变。
+1. **静默建号**：`EnsureStudent` 先调用 `GetUser` 判断账号是否存在。不存在时生成 24 字节随机密码（以十六进制表示），调用 `AddUser` 写入 `Owner`、`Name`（学号）、`DisplayName`、`Email`、`EmailVerified`、`IsVerified`、`Tag`、`Password`，并在 `Properties` 写入 `student_id` 与 `verified_by`。返回「是否新建」与本次随机密码。
+2. **免旧密码设密**：`SetPassword` 调用 SDK 的 `SetPassword(org, name, "", newPassword)`，空旧密码由应用级凭证授权。
+3. **可选换票**：`PasswordGrant` 调用 `GetOAuthTokenByPassword`，由调用方在首次建号时触发，失败只记日志。
+4. **OAuth 换取身份**：`ExchangeCode` 先调用 `GetOAuthToken(code, "")` 取得访问令牌，再用 `WithAccessToken(...).GetAccount()` 读取账号。此路径不依赖 `CASDOOR_CERTIFICATE` 解析 JWT，证书为空也可工作。
+5. **属性回写**：`MarkVerified` 先 `GetUser` 取回完整账号，仅增量修改 `Tag = verified_student`、`IsVerified = true`、`Properties["student_id"]`、`Properties["verified_by"]`，再 `UpdateUser` 回写。不构造不完整对象，避免清空未触及的字段。
 
+### 6.2 CAS 票据验签与防重放
 
-3. **Casdoor 用户属性回写规范**：
-调用 `casdoorsdk.UpdateUser` 更新认证状态时，必须保留用户原有字段，仅增量修改：
-```go
-user.Tag = "verified_student"
-if user.Properties == nil {
-    user.Properties = make(map[string]string)
-}
-user.Properties["student_id"] = studentID
-if realName != "" {
-    user.Properties["real_name"] = realName
-}
-user.Properties["verify_method"] = method
-user.Properties["verified_at"] = time.Now().Format(time.RFC3339)
+1. **协议**：请求 `{cas.base_url}/p3/serviceValidate?service=<encoded>&ticket=<ticket>&format=JSON`，超时 10 秒，禁止跟随重定向。响应优先按 JSON 解析，失败时回退 XML 解析。
+2. **结果区分**：`authenticationFailure` 映射为 `ErrInvalidTicket`（业务失败，返回 401）；网络或解析异常映射为上游故障（返回 502）。
+3. **service 白名单**：`ValidateServiceURL` 要求协议为 http 或 https，主机名严格匹配 `cas.allowed_hosts`，且不得包含用户信息，防止开放重定向与 SSRF。
+4. **防重放**：以 `SHA256(ticket + "|" + service)` 作为 `campus_tickets` 主键。插入冲突即判定重放，返回 409。此约束在数据库层生效，多实例部署时同样有效。
+5. **清理**：进程每小时删除超过 `security.ticket_retention_hours` 的票据记录，同时清理过期验证码。
 
-```
+### 6.3 票据入参解析
 
+1. 接受三种写法：`rawUrl`、`raw_url`、`ticket` 与 `service` 分开提供。
+2. 解析回跳地址时，先按 `&` 切分原始查询串，逐段剔除键为 `ticket` 的片段，再拼回地址。不重新编码查询串，避免 `service` 的既有形态被改写而导致核销失败。
+3. 移除地址片段（`#` 之后部分），片段不会发送到服务端，不应出现在 `service` 中。
+4. 长度上限：`ticket` 512 字符，`service` 2048 字符，回跳地址 4096 字符。
+5. 回跳地址与显式字段冲突时返回 400，避免出现「核销的 service 与记录的不一致」。
 
+### 6.4 邮箱验证
 
-### 6.2 `verifier_cas.go` 验票防重放与解析规范
+1. **仅限本人邮箱**：邮箱必须是「学号 + `email.allowed_suffix`」，本地部分与学号不区分大小写比较。禁止把验证码发送到任意地址。
+2. **只存摘要**：`code_hash` 为 `SHA256(code + "|" + 学号 + "|" + purpose)`，数据库中不存在验证码明文。
+3. **常时间比较**：校验使用 `subtle.ConstantTimeCompare`。
+4. **一次性消费**：校验通过后写入 `consumed_at`，重复提交返回 400。
+5. **Mock 模式**：`smtp.mock_enabled` 为真时只写日志，不建立 SMTP 连接。接口不返回验证码，避免误开该开关后形成任意学号的验证码泄露。
+6. **传输加密**：465 端口使用隐式 TLS，其余端口在服务器支持时升级为 STARTTLS。不提供明文发信模式。
 
-1. **`raw_url` 拆分逻辑**：
-使用标准库 `net/url.Parse(rawURL)` 解析，提取 `q := u.Query(); ticket := q.Get("ticket")`，随后 `q.Del("ticket"); u.RawQuery = q.Encode(); service := u.String()`。这样可以精准还原向金智申请票据时的原始 `service` 地址（即使原 URL 自带其他业务参数也不会丢失）。
-2. **Host 白名单防御**：
-校验解析出的 `u.Scheme == "https"` 且 `u.Hostname()` 严格匹配 `ALLOWED_CAS_HOSTS`（逗号分隔列表，如 `bkjw.njust.edu.cn,ehall2.njust.edu.cn`），杜绝 SSRF 和开放重定向攻击。
-3. **CAS 3.0 / 2.0 双版本 XML 容错解析**：
-优先请求 `https://ids.njust.edu.cn/authserver/p3/serviceValidate?service=<encoded>&ticket=<ticket>`（设置 `5s` 超时），解析 `<cas:serviceResponse>`：
-* 若存在 `<cas:authenticationFailure>`，提取错误码与原因返回 `ErrCASTicketInvalid`。
-* 若存在 `<cas:authenticationSuccess>`，提取 `<cas:user>` 作为 `StudentID`，并依次尝试从 `<cas:attributes><cas:name>`、`<cas:cn>`、`<cas:displayName>` 提取真实姓名。
+### 6.5 鉴权与角色
 
+中间件顺序为：请求标识、panic 恢复、访问日志、安全响应头、CORS。
 
+1. `authRequired` 解析 Bearer 令牌，将 `sid`、`role`、`cau` 写入请求上下文。
+2. `studentRequired` 拦截 `pending` 会话，返回 403 与 `verification_required`。
+3. `adminRequired` 要求 `role` 为 `admin`。
+4. CORS 仅对 `PUBLIC_BASE_URL` 同源放行，且只允许 `Authorization`、`Content-Type`、`X-Request-Id` 三个请求头。
 
-### 6.3 `verifier_email.go` 双模邮件发送器规范
+### 6.6 配置热更新
 
-1. **邮箱后缀与学号提取**：
-* 正则校验：`^[a-zA-Z0-9._-]+@njust\.edu\.cn$`（不区分大小写，统一转小写处理）。
-* 提取 `@` 符号前的本地部分作为 `StudentID`（需校验非空且不含非法字符）。
-
-
-2. **多端口 SMTP 发送支持（`net/smtp` + `crypto/tls`）**：
-* **`encryption == "ssl"`（默认 465 端口）**：使用 `tls.DialWithDialer` 建立隐式 TLS 连接后创建 `smtp.NewClient` 完成 `Auth` 与发信。
-* **`encryption == "starttls"`（常见 587 端口）**：先建立明文 `smtp.Dial`，发送 `STARTTLS` 升级为 TLS 后再执行 `Auth` 与发信。
-* **`encryption == "none"`（常见内网 25 端口）**：直接明文连接发信。
-
-
+1. 启动时把 `SettingsSeed` 中的键以 `INSERT ... ON CONFLICT DO NOTHING` 写入，已存在的键不覆盖。
+2. 读取带 5 分钟进程内缓存，写入成功后立即失效对应键，不等待过期。
+3. 后台接口写入前逐键校验：URL 必须可解析且为 http 或 https；域名列表逐项校验；邮箱后缀必须以 `@` 开头；端口、小时、次数、冷却秒数必须为正整数且在合理区间。
+4. 审计表只记录被修改的键名，不记录键值。
 
 ---
 
-## 7. 分步骤工程实施路线图（Phase 1 - Phase 6）
+## 7. 工程实施路线图与完成情况
 
-为确保代码质量与可调试性，请严格按以下 6 个阶段逐步实施与验收：
-
-### Phase 1：基础骨架、配置管理与 SQLite 数据库层
-
-* **实施目标**：搭建 Go 工程基础结构，完成 `.env` 配置加载与 SQLite WAL 数据库初始化。
-* **涉及文件**：`go.mod`、`config.go`、`db.go`、`response.go`、`.env.example`
-* **验收标准**：
-1. 执行 `go mod tidy` 无依赖冲突。
-2. 编写测试启动代码，自动创建 `./data/student_verifier.db` 及 `student_bindings`、`system_settings`、`audit_logs` 三张表，`PRAGMA journal_mode` 返回 `wal`。
-3. 验证 `CASDOOR_CERTIFICATE` 在单行 `\n` 与多行格式下均能正确解析出 `-----BEGIN CERTIFICATE-----`。
-
-
-
-### Phase 2：金智 CAS 验票核心与单元测试
-
-* **实施目标**：实现 `raw_url` 解析、域名白名单防御及 CAS 3.0/2.0 XML 解析器。
-* **涉及文件**：`verifier_cas.go`、`verifier_cas_test.go`
-* **验收标准**：
-1. `go test -v ./...` 全部通过（覆盖标准 CAS 3.0 成功 XML、缺少姓名属性 XML、CAS 2.0 响应、票据过期失败 XML、非法域名拦截 5 个测试用例）。
-2. 在浏览器实际登录金智获取一条 `/cas_ticket_trap_404?ticket=ST-xxx` 链接，验证后端能实时核销并返回真实学号与姓名。
-
-
-
-### Phase 3：Casdoor SDK 集成、静默建号与设密接口
-
-* **实施目标**：打通 Casdoor 账号静默创建、JWT 鉴权中间件、属性回写以及免旧密码设密接口。
-* **涉及文件**：`casdoor_client.go`、`middleware.go`、`handlers_auth.go`
-* **验收标准**：
-1. 调用 `POST /api/auth/campus-login` 传入真实 `ST` 票据，返回有效 `session_token`；若该学号为首次建号且 Casdoor 换取成功，同时返回 `casdoor_access_token`。在 `https://auth2.njust.store` 后台可见以学号命名的用户已自动创建、`Tag` 为 `verified_student`。
-2. 携带 `session_token` 调用需要登录态的接口能正确返回用户信息；调用 `POST /api/user/set-password` 设密后，可在 Casdoor 登录页直接用“学号 + 新密码”登录。
-
-
-
-### Phase 4：教育邮箱双模验证与管理员热更新 SMTP 引擎
-
-* **实施目标**：实现 `SMTP_MOCK_MODE` 模拟发信、真实 SSL/STARTTLS 发信以及管理员动态配置接口。
-* **涉及文件**：`verifier_email.go`、`handlers_verify.go`、`handlers_admin.go`、`verifier_email_test.go`
-* **验收标准**：
-1. `SMTP_MOCK_MODE=true` 时，调用 `POST /api/verify/email/send` 控制台打印验证码且响应体返回 `debug_code`；60 秒内重复请求触发 `42901` 冷却拦截；提交正确验证码后完成绑定并销毁缓存防重放。
-2. 管理员账号调用 `POST /api/admin/smtp` 切换为真实 SMTP 参数后，`GET /api/system/public-info` 立即反映新状态，调用 `POST /api/admin/smtp/test` 可成功向指定邮箱投递测试邮件。
-
-
-
-### Phase 5：嵌入式单页前端 (`web/index.html`) 与全链路联调
-
-* **实施目标**：构建响应式用户中心单页并通过 `//go:embed` 打包进主程序。
-* **涉及文件**：`web/index.html`、`main.go`
-* **验收标准**：
-1. 未登录状态下支持一键跳转 Casdoor 登录（微信/QQ/密码）以及粘贴/剪贴板自动嗅探 `ST` 链接直登。
-2. 登录后清晰展示“已认证学生”徽章、独立密码内联设置卡片、跳转 `https://auth2.njust.store/account` 绑定微信/QQ 引导按钮；管理员账号登录后自动显示“SMTP 发信配置与测试”管理卡片。
-
-
-
-### Phase 6：交叉编译与生产环境部署上线
-
-* **实施目标**：编译无依赖 Linux 单文件并部署至服务器启用 HTTPS。
-* **涉及文件**：`deploy/student-verifier.service`、`deploy/Caddyfile.example`
-* **验收标准**：
-1. 执行 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o student-verifier .` 生成单个可执行文件。
-2. 部署至 Debian 服务器后，`https://verify.njust.store` 正常访问，OAuth2 回调登录与校内直登全流程畅通。
-
-
-
----
-
-## 8. 生产环境部署与运维指南（Debian + Systemd + Caddy）
-
-### 8.1 环境变量模板 (`.env.example`)
-
-```env
-# ================= 服务基础配置 =================
-PORT=8080
-PUBLIC_BASE_URL=[https://verify.njust.store](https://verify.njust.store)
-SQLITE_PATH=/opt/student-verifier/data/student_verifier.db
-
-# ================= Casdoor 核心配置 =================
-CASDOOR_ENDPOINT=[https://auth2.njust.store](https://auth2.njust.store)
-CASDOOR_CLIENT_ID=407ce655435bcc16e61f
-CASDOOR_CLIENT_SECRET=请填入你的应用密钥
-CASDOOR_ORGANIZATION_NAME=built-in
-CASDOOR_APPLICATION_NAME=student-verifier
-CASDOOR_CERTIFICATE="-----BEGIN CERTIFICATE-----\n请填入你的JWT公钥证书\n-----END CERTIFICATE-----"
-
-# 管理员账号白名单（逗号分隔，除 Casdoor IsAdmin=true 外额外放行）
-ADMIN_USER_IDS=built-in/admin
-
-# ================= 学校 CAS 验票配置 =================
-CAS_BASE_URL=[https://ids.njust.edu.cn/authserver](https://ids.njust.edu.cn/authserver)
-ALLOWED_CAS_HOSTS=bkjw.njust.edu.cn,ehall2.njust.edu.cn
-
-# ================= 教育邮箱与初始 SMTP 配置 =================
-ALLOWED_EMAIL_SUFFIX=@njust.edu.cn
-SMTP_MOCK_MODE=true
-SMTP_HOST=smtp.exmail.qq.com
-SMTP_PORT=465
-SMTP_ENCRYPTION=ssl
-SMTP_USER=noreply@njust.store
-SMTP_PASS=你的邮箱授权码
-SMTP_FROM="南理工校园账号中心 <noreply@njust.store>"
-
-```
-
-### 8.2 Systemd 守护进程配置 (`deploy/student-verifier.service`)
-
-```ini
-[Unit]
-Description=NJUST Student Verifier & User Center Service
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=www-data
-Group=www-data
-WorkingDirectory=/opt/student-verifier
-ExecStart=/opt/student-verifier/student-verifier
-Restart=always
-RestartSec=3
-LimitNOFILE=65535
-
-# 安全加固
-NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=/opt/student-verifier/data
-
-[Install]
-WantedBy=multi-user.target
-
-```
-
-### 8.3 Caddy 反向代理配置 (`deploy/Caddyfile.example`)
-
-```caddyfile
-verify.njust.store {
-    encode zstd gzip
-
-    reverse_proxy 127.0.0.1:8080 {
-        header_up Host {host}
-        header_up X-Real-IP {remote_host}
-        header_up X-Forwarded-For {remote_host}
-        header_up X-Forwarded-Proto {scheme}
-    }
-}
-
-```
-
-```
-
----
-
-### 附录 A：实施偏差记录
-
-本节记录代码落地与本文档正文不一致之处，避免文档与实现长期分叉。偏差 1 已由项目负责人确认，偏差 2 尚待决策。
-
-#### 偏差 1：会话令牌策略（已确认，正文已按 1.3 节修订）
-
-正文初版要求直登接口返回 Casdoor 标准 `access_token` 与 `refresh_token`，并为老用户临时改写密码后换票，以保证“100% 签发成功”。该做法会破坏用户已设置的独立密码，且需要在数据库中保存或反复重置明文密码。
-
-现状：改为自有 HS256 会话令牌承担登录态；首次静默建号时顺带换取一次 Casdoor 令牌作为可选字段，失败不阻断。详见 1.3 节与 5.1 节。
-
-#### 偏差 2：工程结构与接口契约（待决策）
-
-第一批代码按 Go 常规分层实现，未采用本文档第 2、3、5 章规定的平铺文件与表结构。逐项对照如下。
-
-| 项目 | 本文档正文 | 当前实现 |
+| 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| 目录结构 | 根目录 12 个平铺文件（`config.go`、`db.go`、`casdoor_client.go` 等） | `internal/config`、`internal/db`、`internal/store`、`internal/cas`、`internal/identity`、`internal/httpapi` 等分包，入口 `main.go` |
-| 学生绑定表 | `student_bindings`，`casdoor_user_id` 与 `student_id` 双 UNIQUE，字段 `verify_method`、`verified_email` | `student_profiles`（单学号主键，无跨账号占用约束）、`campus_tickets`、`email_verifications` |
+| Phase 1 | 基础骨架、配置分层、SQLite 初始化与迁移 | 已完成 |
+| Phase 2 | CAS 票据核销、service 白名单、双格式解析、单元测试 | 已完成 |
+| Phase 3 | Casdoor 集成、静默建号、会话令牌、免旧密码设密 | 已完成 |
+| Phase 4 | 邮箱验证码、Mock 与真实 SMTP、管理员配置热更新 | 已完成 |
+| Phase 5 | 内嵌单页前端与全链路联调 | 已完成 |
+| Phase 6 | 交叉编译与生产部署配置 | 已完成 |
+
+第 5 阶段前端采用 Vue 3 全局构建版与 Tailwind CSS Play CDN，单文件交付，无 Node 构建流程。初版计划使用的 Alpine.js 已按项目要求替换。
+
+---
+
+## 8. 生产环境部署
+
+部署步骤、目录规划、编译命令、运维与排障清单见 `deploy/README.md`。本节只记录部署必须满足的三条约束。
+
+1. **域名一致性**：Caddy 站点域名必须与后端 `PUBLIC_BASE_URL` 完全一致（含协议），否则账号中心 OAuth 回调地址会拼错。
+2. **数据目录可写**：`SQLITE_PATH` 所在目录必须对服务用户可写，SQLite 会在同目录生成 `-wal` 与 `-shm` 文件。
+3. **单实例运行**：OAuth 授权状态与一次性换取码存放在进程内缓存。部署多个实例时，回调请求与换取请求必须命中同一实例，否则返回「授权状态已失效」。当前部署形态为单机单进程。
+
+引导配置项（`env/.env` 或 systemd 的 `EnvironmentFile`）：
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `APP_ENV` | 是 | `development` 或 `production`，生产环境强制校验 `SESSION_SECRET` |
+| `PORT` | 是 | 监听端口，默认 8080 |
+| `PUBLIC_BASE_URL` | 是 | 对外访问地址，用于拼接 OAuth 回调与前端跳转 |
+| `SQLITE_PATH` | 是 | 数据库文件路径 |
+| `LOG_LEVEL` | 否 | `debug`、`info`、`warn`、`error`，默认 `info` |
+| `SESSION_SECRET` | 生产必填 | 会话令牌密钥，不少于 32 字节 |
+| `ADMIN_STUDENT_IDS` | 否 | 管理员学号，逗号分隔 |
+| `CASDOOR_ENDPOINT` | 是 | 账号中心地址 |
+| `CASDOOR_CLIENT_ID` | 是 | 应用客户端标识 |
+| `CASDOOR_CLIENT_SECRET` | 是 | 应用客户端密钥 |
+| `CASDOOR_ORGANIZATION_NAME` | 是 | 组织名 |
+| `CASDOOR_APPLICATION_NAME` | 是 | 应用名 |
+| `CASDOOR_CERTIFICATE` | 否 | 账号中心证书 PEM，仅在需要本地校验 JWT 时使用 |
+
+运行期初始值（首次启动写入 `system_settings`，之后由后台维护）：`CAS_BASE_URL`、`ALLOWED_CAS_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`。
+
+---
+
+## 9. 附录 A：实施偏差记录
+
+### 偏差 1：会话令牌策略（已确认）
+
+初版要求直登接口返回账号中心标准访问令牌，并为老用户临时改写密码后换票。该做法会破坏用户已设置的独立密码。现改为自有 HS256 会话令牌承担登录态，首次静默建号时顺带换取一次账号中心令牌作为可选字段，失败不阻断。详见 1.3 节与 5.2 节接口 3。
+
+### 偏差 2：工程结构与接口契约（已确认，按实现修订正文）
+
+第一批代码按 Go 常规分层实现，未采用初版规定的平铺文件与表结构。经决策，以当前实现为准修订正文，第 2、3、4、5 章均已改为实际形态。逐项对照如下。
+
+| 项目 | 初版正文 | 当前实现 |
+| --- | --- | --- |
+| 目录结构 | 根目录平铺 12 个文件 | `internal/` 下按职责分包，入口 `main.go` |
+| 学生绑定表 | `student_bindings`，双 UNIQUE | `student_profiles`，主键加 `casdoor_user` 部分唯一索引 |
 | 配置表字段 | `setting_key`、`setting_value` | `key`、`value`、`updated_at` |
 | 审计表字段 | `casdoor_user_id`、`action` | `event`、`student_id`、`client_ip`、`detail` |
-| 响应格式 | `{"code":0,"message":"ok","data":{}}`，数字业务码 | `{"ok":true,"data":{}}` 与 `{"ok":false,"error":{"code","message"}}`，字符串错误码 |
+| 响应格式 | `{"code":0,"message":"ok","data":{}}`，数字业务码 | `{"ok":true,"data":{}}` 与 `{"ok":false,"error":{...}}`，字符串错误码 |
 | 用户信息接口 | `GET /api/me` | `GET /api/user/profile` |
-| OAuth 跳转 | `/api/auth/login-url`、`/api/auth/callback` | 未实现，前端直接跳转 Casdoor 账号中心 |
-| 公开状态 | `GET /api/system/public-info` | 未实现 |
-| 存量用户补认证 | `POST /api/verify/cas/ticket` | 未实现 |
-| 后台接口 | `/api/admin/smtp`（GET/POST）、`/api/admin/smtp/test` | `/api/admin/settings`（GET/PUT）、`/api/admin/settings/catalog`、`/api/admin/settings/smtp-test`、`/api/admin/overview` |
+| 后台接口 | `/api/admin/smtp`（GET/POST）与 `/api/admin/smtp/test` | `/api/admin/settings`（GET/PUT）、`/settings/catalog`、`/settings/smtp-test`、`/api/admin/overview` |
 | 配置键命名 | 下划线，如 `smtp_mock_mode` | 点分，如 `smtp.mock_enabled` |
-| Mock 发信 | 响应体回显 `debug_code` | 只写日志，接口不回显验证码 |
 | 管理员判定 | `ADMIN_USER_IDS=built-in/admin` | `ADMIN_STUDENT_IDS=学号` |
-| SMTP 加密 | `smtp_encryption` 三态：`ssl`、`starttls`、`none` | 按端口推导：465 用隐式 TLS，其余尝试 STARTTLS，未开放明文模式 |
-| 票据入参 | 支持 `raw_url` 自动拆分 `ticket` 与 `service` | 只接受 `ticket` 与 `service` 两个字段 |
-| 前端 | Tailwind CSS v3 + Alpine.js v3，`//go:embed` 内嵌 | 尚未实现；按项目指令将改用 Vue 3 CDN 全局构建 |
+| 前端 | Tailwind CSS v3 与 Alpine.js v3 | Vue 3 全局构建版与 Tailwind CSS Play CDN |
+| 公开状态接口 | `GET /api/system/public-info` | 已取消，概览接口替代 |
+| 存量用户复验 | `POST /api/verify/cas/ticket` | 已实现，见 5.4 节接口 9 |
 
-处置方式二选一：
+### 偏差 3：v2.2 新增能力与安全取舍（已确认）
 
-1. 以本文档为准重排代码：迁移到平铺文件、改造三张表、改响应格式与接口路径、补 `raw_url` 与 OAuth 跳转。改动面覆盖全部已交付文件，需要重跑全部测试。
-2. 以当前实现为准修订文档第 2、3、5 章：保留分包结构与现有契约，把文档改成实际形态，并补齐缺失功能的待办清单。
+1. **`rawUrl` 拆票**：在 `ticket` 与 `service` 之外接受完整回跳地址，服务端剥离 `ticket` 并还原 `service`。
+2. **账号中心 OAuth2 登录**：新增 `login-url`、`callback`、`oauth-exchange` 三个接口，微信与 QQ 登录后可进入用户中心。
+3. **待补认证会话**：新增 `pending` 角色，使未绑定学号的账号中心用户可以登录，但只能访问补认证接口。
+4. **双唯一约束**：`student_profiles` 增加 `casdoor_user` 部分唯一索引，防止单个账号中心账号反复绑定多个学号。
+5. **Mock 发信不回显验证码**：初版要求开发模式在响应体返回 `debug_code`。现改为只写日志，原因是该开关被误开后会形成任意学号的验证码泄露。本地联调需查看日志。
+6. **SMTP 不提供明文模式**：初版三态中的 `none` 已取消，仅保留 465 隐式 TLS 与 STARTTLS 升级两种。
+7. **管理员按学号判定**：初版以账号中心内置管理员标识判定，本服务登录态以学号为主体，改用 `ADMIN_STUDENT_IDS`。
 
 ---
 
-### 给开发 Agent 的执行建议
-由于这份文档包含了 **12 个完整文件**和 **6 个实施阶段**，如果一次性让代码生成 Agent 输出全部代码，容易触发单次输出长度截断。最稳妥的用法是**按 Phase 分 2 批投喂**：
-1. **第一批（后端核心）**：让 Agent 先严格按照文档实现 **Phase 1 ~ Phase 4**（全部 Go 后端文件 + 单元测试 + `.env.example`）。
-2. **第二批（前端与部署）**：后端编译测试通过后，再让 Agent 实现 **Phase 5 ~ Phase 6**（`web/index.html`、`main.go` 路由挂载及 `deploy/` 部署文件）。
+## 10. 附录 B：验证命令与验收清单
 
-<ElicitationsGroup message="全栈规范文档已完整交付，接下来希望从哪一步开始生成代码？">
-  <Elicitation label="直接开始生成第一批代码（Phase 1 - Phase 4 Go 后端核心文件）" query="请严格按照上述规范文档的 Phase 1 到 Phase 4 要求，输出 go.mod、config.go、db.go、response.go、middleware.go、casdoor_client.go、verifier_cas.go、verifier_email.go、handlers_auth.go、handlers_verify.go、handlers_admin.go 以及单元测试文件的完整代码。"/>
-  <Elicitation label="直接生成第二批代码（Phase 5 - Phase 6 前端单页与部署文件）" query="请严格按照上述规范文档的 Phase 5 和 Phase 6 要求，输出完整的 web/index.html（Tailwind + Alpine.js）、main.go 入口文件以及 deploy/ 下的 Systemd 和 Caddy 配置文件。"/>
-</ElicitationsGroup>
+### 10.1 本地验证命令
 
+```bash
+go vet ./...
+go test ./... -count=1
+CGO_ENABLED=0 go build -trimpath -o bin/student-verifier .
+GOPROXY=https://goproxy.cn,direct go mod tidy
 ```
+
+### 10.2 验收清单
+
+1. `GET /healthz` 返回 `status` 为 `ok`，日志中不出现密钥、密码与验证码。
+2. `POST /api/auth/campus-login` 使用真实票据返回 `token`，重复提交同一票据返回 409。
+3. 使用非白名单 `service` 调用直登接口返回 400，日志记录一条拒绝记录。
+4. 首次建号时若换取成功，响应包含 `casdoorAccessToken`；换取失败时响应仍为 200，日志出现一条告警。
+5. `GET /api/auth/login-url` 返回的 `authorizeUrl` 中 `redirect_uri` 与 `PUBLIC_BASE_URL` 一致。
+6. 未绑定学号的账号中心账号登录后 `GET /api/user/profile` 返回 `pending` 为 `true`。
+7. 待补认证会话调用 `POST /api/user/set-password` 返回 403 与 `verification_required`。
+8. 提交 CAS 票据补认证后响应带新 `token`，用新令牌访问档案时 `pending` 为 `false`。
+9. 教育邮箱补认证成功后账号中心对应账号的 `Tag` 为 `verified_student`，`Properties` 含 `student_id`。
+10. 同一账号中心账号绑定第二个学号返回 409。
+11. 修改 `smtp.host` 后立即调用 `POST /api/admin/settings/smtp-test` 生效，无需重启。
+12. `GET /api/admin/settings` 中 `smtp.password` 返回 `******`。
+13. 发送 `SIGTERM` 后进程等待在途请求完成再退出，退出码为 0。
