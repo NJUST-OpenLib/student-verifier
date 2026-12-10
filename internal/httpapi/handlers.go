@@ -100,6 +100,11 @@ type campusLoginResponse struct {
 	IsNewUser        bool        `json:"isNewUser"`
 	Student          studentView `json:"student"`
 	AccountCenterURL string      `json:"accountCenterUrl"`
+
+	// 以下字段仅在首次静默建号且换取成功时返回，属于可选附加信息。
+	CasdoorAccessToken string `json:"casdoorAccessToken,omitempty"`
+	CasdoorTokenType   string `json:"casdoorTokenType,omitempty"`
+	CasdoorExpiresIn   int64  `json:"casdoorExpiresIn,omitempty"`
 }
 
 // campusLogin 核销学校 CAS 票据，静默建立账号并签发登录态。
@@ -158,7 +163,7 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 	email := studentID + h.settings.EmailSuffix(ctx)
 	displayName := pickDisplayName(result.Attributes, studentID)
 
-	created, err := h.identity.EnsureStudent(ctx, identity.Student{
+	created, initialPassword, err := h.identity.EnsureStudent(ctx, identity.Student{
 		StudentID:   studentID,
 		Email:       email,
 		DisplayName: displayName,
@@ -192,16 +197,38 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", created))
-
-	respondOK(c, campusLoginResponse{
+	response := campusLoginResponse{
 		Token:            token,
 		TokenType:        "Bearer",
 		ExpiresAt:        expiresAt.Format(time.RFC3339),
 		IsNewUser:        created,
 		Student:          h.studentView(profile, role),
 		AccountCenterURL: h.cfg.Casdoor.Endpoint + "/account",
-	})
+	}
+
+	// 首次建号时手上存在刚生成的随机密码，顺带换取一次身份中心标准令牌。
+	// 该令牌属于可选附加信息，换取失败只记录告警，不阻断登录。
+	if created && initialPassword != "" {
+		if exchanger, ok := h.identity.(identity.PasswordTokenProvider); ok {
+			casdoorToken, exchangeErr := exchanger.PasswordGrant(ctx, studentID, initialPassword)
+			switch {
+			case exchangeErr != nil:
+				h.log.Warn("首次建号后换取身份中心令牌失败，已跳过",
+					"student_id", studentID,
+					"error", exchangeErr.Error(),
+					"request_id", c.GetString(contextRequestID),
+				)
+			case casdoorToken != nil:
+				response.CasdoorAccessToken = casdoorToken.AccessToken
+				response.CasdoorTokenType = casdoorToken.TokenType
+				response.CasdoorExpiresIn = casdoorToken.ExpiresIn
+			}
+		}
+	}
+
+	h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", created))
+
+	respondOK(c, response)
 }
 
 // profile 返回当前登录学生的档案。

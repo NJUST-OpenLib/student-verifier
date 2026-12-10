@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"github.com/njust-store/student-verifier/internal/config"
@@ -35,21 +36,21 @@ func NewCasdoor(cfg config.Casdoor, logger *slog.Logger) *CasdoorProvider {
 
 // EnsureStudent 在 Casdoor 中确保该学号账号存在。
 // 首次创建时写入姓名占位、教育邮箱、核验标签与学号属性，并设置随机初始密码，
-// 避免账号处于无密码状态被直接登录。
-func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (bool, error) {
+// 避免账号处于无密码状态被直接登录。新建时返回该随机密码，仅用于本次换取令牌。
+func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (bool, string, error) {
 	if err := validateStudent(student); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	client := p.client.WithContext(ctx)
 
 	if existing, err := client.GetUser(student.StudentID); err == nil && existing != nil && existing.Name != "" {
-		return false, nil
+		return false, "", nil
 	}
 
 	initialPassword, err := randomPassword()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	displayName := strings.TrimSpace(student.DisplayName)
@@ -74,16 +75,47 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 
 	affected, err := client.AddUser(user)
 	if err != nil {
-		return false, fmt.Errorf("创建学校账号失败: %w", err)
+		return false, "", fmt.Errorf("创建学校账号失败: %w", err)
 	}
 	if !affected {
-		return false, errors.New("创建学校账号失败: 上游未返回成功状态")
+		return false, "", errors.New("创建学校账号失败: 上游未返回成功状态")
 	}
 
 	if p.logger != nil {
 		p.logger.Info("已创建学生账号", slog.String("student_id", student.StudentID))
 	}
-	return true, nil
+	return true, initialPassword, nil
+}
+
+// PasswordGrant 使用密码模式向 Casdoor 换取标准 OAuth2 访问令牌。
+// 仅在首次建号时可用，失败不影响主流程，由调用方决定是否忽略。
+func (p *CasdoorProvider) PasswordGrant(ctx context.Context, username, password string) (*ExternalToken, error) {
+	if username == "" || password == "" {
+		return nil, errors.New("换取令牌缺少账号或密码")
+	}
+
+	token, err := p.client.WithContext(ctx).GetOAuthTokenByPassword(username, password)
+	if err != nil {
+		return nil, fmt.Errorf("换取身份中心令牌失败: %w", err)
+	}
+	if token == nil || token.AccessToken == "" {
+		return nil, errors.New("换取身份中心令牌失败: 响应缺少 access_token")
+	}
+
+	expiresIn := int64(0)
+	if !token.Expiry.IsZero() {
+		expiresIn = int64(time.Until(token.Expiry).Seconds())
+		if expiresIn < 0 {
+			expiresIn = 0
+		}
+	}
+
+	return &ExternalToken{
+		AccessToken:  token.AccessToken,
+		TokenType:    token.Type(),
+		RefreshToken: token.RefreshToken,
+		ExpiresIn:    expiresIn,
+	}, nil
 }
 
 // SetPassword 免旧密码设置站内密码，调用方需持有应用级凭证。
