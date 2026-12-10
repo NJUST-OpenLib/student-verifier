@@ -81,7 +81,9 @@ go build -o bin/student-verifier.exe .
 | GET | /api/auth/login-url | 无 | 获取账号中心授权地址 |
 | GET | /api/auth/callback | 无 | 账号中心回调，302 回前端并带一次性换取码 |
 | POST | /api/auth/oauth-exchange | 无 | 用一次性换取码取回登录态 |
-| GET | /api/user/profile | 登录 | 读取当前学生档案与绑定状态 |
+| GET | /api/user/profile | 登录 | 读取当前学生档案、绑定状态与账号中心资料 |
+| POST | /api/user/nickname | 登录 | 修改昵称并写回账号中心 |
+| GET | /api/user/login-history | 登录 | 读取最近 10 条登录与认证记录 |
 | POST | /api/user/set-password | 学生 | 免旧密码设置站内密码 |
 | POST | /api/verify/cas/ticket | 登录 | 提交票据补认证，绑定学号 |
 | POST | /api/verify/email/send | 登录 | 向本人教育邮箱发送验证码 |

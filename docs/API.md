@@ -121,6 +121,8 @@ Authorization: Bearer <token>
 | GET | `/api/auth/callback` | 无 | 账号中心回调 |
 | POST | `/api/auth/oauth-exchange` | 无 | 用一次性换取码取回令牌 |
 | GET | `/api/user/profile` | Bearer | 读取当前档案 |
+| POST | `/api/user/nickname` | Bearer | 修改昵称并写回账号中心 |
+| GET | `/api/user/login-history` | Bearer | 读取最近登录记录 |
 | POST | `/api/user/set-password` | Bearer，需已绑定学号 | 设置站内密码 |
 | POST | `/api/verify/cas/ticket` | Bearer | 用校园票据补认证 |
 | POST | `/api/verify/email/send` | Bearer | 发送教育邮箱验证码 |
@@ -358,7 +360,10 @@ Authorization: Bearer <token>
     "casdoorUser": "202312345",
     "account": {
       "centerUrl": "https://auth2.njust.store/account",
-      "casdoorUser": "202312345"
+      "casdoorUser": "202312345",
+      "nickname": "张同学",
+      "avatarUrl": "https://auth2.njust.store/avatar/202312345.png",
+      "hasCustomPassword": true
     },
     "bindings": {
       "casBound": true,
@@ -379,7 +384,10 @@ Authorization: Bearer <token>
     "casdoorUser": "wechat_abc123",
     "account": {
       "centerUrl": "https://auth2.njust.store/account",
-      "casdoorUser": "wechat_abc123"
+      "casdoorUser": "wechat_abc123",
+      "nickname": "",
+      "avatarUrl": "",
+      "hasCustomPassword": false
     },
     "bindings": {
       "casBound": false,
@@ -395,12 +403,89 @@ Authorization: Bearer <token>
 | `student.role` | `student` 或 `admin`，由 `ADMIN_STUDENT_IDS` 判定 |
 | `bindings.casBound` | 是否已通过校园票据记录过 CAS 账号 |
 | `bindings.emailBound` | 是否已通过教育邮箱完成验证 |
+| `account.centerUrl` | 账号中心账号页地址，用于微信与 QQ 绑定、找回密码 |
+| `account.nickname` | 账号中心昵称，读取失败为空串 |
+| `account.avatarUrl` | 账号中心头像地址，读取失败为空串 |
+| `account.hasCustomPassword` | 是否已设置过站内密码，来源为账号中心属性 `has_custom_password` |
+
+`account` 中的昵称与头像来自账号中心，缓存在进程内五分钟。账号中心不可用时该三项降级为空串与 `false`，其余字段照常返回，接口状态仍为 `200`。
 
 失败响应：401 `unauthorized`（缺少或无效令牌）、404 `not_found`（令牌有效但档案不存在）。
 
-### 5.2 POST /api/user/set-password
+### 5.2 POST /api/user/nickname
+
+修改昵称并写回账号中心 `DisplayName`。昵称不落本地库，账号中心始终是唯一数据源。
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `nickname` | string | 是 | 去除首尾空格后长度 1 到 32 个字符，不允许控制字符 |
+
+```json
+{
+  "nickname": "张同学"
+}
+```
+
+成功响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "nickname": "张同学",
+    "synced": true
+  }
+}
+```
+
+`nickname` 为去除首尾空格后的实际保存值。写回成功后本地缓存立即失效，下一次读取档案返回新值。
+
+失败响应：400 `invalid_request`（空值、超长、含控制字符）、401 `unauthorized`、502 `upstream_failed`（账号中心不可用）。写回失败时本地不保存，页面提示稍后重试。
+
+### 5.3 GET /api/user/login-history
+
+返回当前学号最近 10 条登录与认证事件，按时间倒序。待补认证会话没有学号，返回空数组。
+
+成功响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "items": [
+      {
+        "event": "oauth_login",
+        "method": "账号中心",
+        "clientIp": "10.0.0.8",
+        "createdAt": "2026-12-10T16:00:00Z"
+      },
+      {
+        "event": "campus_login",
+        "method": "校园认证",
+        "clientIp": "10.0.0.9",
+        "createdAt": "2026-12-09T09:12:31Z"
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `event` | 审计事件名，只有 `campus_login`、`cas_ticket_bound`、`oauth_login`、`oauth_login_pending` 四类 |
+| `method` | 由事件名映射的登录方式，`campus_login` 与 `cas_ticket_bound` 为「校园认证」，`oauth_login` 与 `oauth_login_pending` 为「账号中心」 |
+| `clientIp` | 客户端地址，取自请求来源 |
+| `createdAt` | 事件时间，RFC3339 |
+
+空结果返回 `{"ok":true,"data":{"items":[]}}`，不返回 404。
+
+失败响应：401 `unauthorized`。
+
+### 5.4 POST /api/user/set-password
 
 免旧密码为学生账号设置站内密码，写入账号中心。需要已绑定学号的会话。
+
+通过 `POST /api/auth/campus-login` 静默建号的学生，初始密码是服务端生成的 32 位随机字符串，学生并不知晓，因此该接口不接受旧密码。密码写入走后账号中心管理接口，成功后写入账号中心属性 `has_custom_password` 为 `true`。
 
 | 字段 | 类型 | 必填 | 约束 |
 |---|---|---|---|
