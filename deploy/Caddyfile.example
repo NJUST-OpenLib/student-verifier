@@ -1,0 +1,34 @@
+# 本文件是 Caddy 反向代理的示例配置，安装前必须完成两处替换。
+# 第一处：将下方站点地址 accounts.example.com 替换为该服务的真实域名。
+# 第二处：站点域名必须与后端环境变量 PUBLIC_BASE_URL 完全一致（含协议，例如 https://accounts.example.com），
+# 否则账号中心 OAuth 回调地址会拼错，登录回调将因地址不匹配而失败。
+# 本示例假设 Caddy 是该主机唯一的入口代理，直接终止 TLS。
+
+accounts.example.com {
+	# 启用压缩，优先 zstd，其次 gzip
+	encode zstd gzip
+
+	# 定义健康检查匹配器，仅匹配 /healthz 路径
+	@health path /healthz
+	# 健康检查请求不写入访问日志，避免探活请求占满日志
+	log_skip @health
+
+	# 访问日志写入独立文件，格式为 json，便于检索与采集
+	log {
+		output file /var/log/caddy/student-verifier.log
+		format json
+	}
+
+	# 反向代理到本机 8080 端口，该端口不对外暴露
+	reverse_proxy 127.0.0.1:8080 {
+		# 设置直连客户端地址，后端据此记录访问来源
+		header_up X-Real-IP {remote_host}
+		# 设置原始客户端地址，本示例中 Caddy 为唯一入口，链中只有直连地址
+		header_up X-Forwarded-For {remote_host}
+		# 设置入站协议，后端据此生成以 https 开头的回调地址
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+# 若该主机前方还有一层负载均衡，请删除上面的 X-Forwarded-For 行，
+# 改为保留上游传入的 X-Forwarded-For 请求头，不要用直连地址覆盖整条地址链。

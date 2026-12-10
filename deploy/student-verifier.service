@@ -1,0 +1,55 @@
+[Unit]
+# 说明该单元的用途，便于在 systemctl 列表中识别
+Description=Student Verifier 校园身份验证服务
+# 给出随软件分发的部署说明位置
+Documentation=file:/opt/student-verifier/deploy/README.md
+# 等待网络在线目标就绪后再启动，避免启动阶段无法解析外部域名
+After=network-online.target
+# 主动拉起网络在线目标，保证 After 的依赖真实存在
+Wants=network-online.target
+
+[Service]
+# 进程在前台运行，由 systemd 直接监管生命周期
+Type=simple
+# 以专用非特权用户运行，限制被攻破后的影响范围
+User=student-verifier
+# 使用同名用户组，便于文件权限统一管理
+Group=student-verifier
+# 指定工作目录，配置文件与相对路径均以此为基准
+WorkingDirectory=/opt/student-verifier
+# 指定可执行文件的绝对路径
+ExecStart=/opt/student-verifier/student-verifier
+# 从该文件读取环境变量，其中包含 SQLITE_PATH 等运行期配置
+EnvironmentFile=/etc/student-verifier/env
+# 固定运行环境标识，生产模式下 SESSION_SECRET 为必填项
+Environment=APP_ENV=production
+# 进程异常退出后自动重新拉起
+Restart=always
+# 重启前等待 3 秒，避免故障时高频重启
+RestartSec=3
+# 使用 SIGTERM 触发优雅停机，先停止接收新请求再等待在途请求
+KillSignal=SIGTERM
+# 停止超时设为 30 秒，覆盖程序内 15 秒的优雅停机等待窗口
+TimeoutStopSec=30
+# 提高文件描述符上限，适应并发连接与 SQLite 文件句柄
+LimitNOFILE=65535
+# 禁止进程通过 setuid 或 setgid 提升权限
+NoNewPrivileges=true
+# 为进程提供独立的 /tmp，隔离临时文件
+PrivateTmp=true
+# 将整个文件系统挂载为只读，写入需通过 ReadWritePaths 显式放行
+ProtectSystem=strict
+# 屏蔽 /home、/root 与 /run/user 目录，防止读取其他用户数据
+ProtectHome=true
+# 禁止修改内核参数
+ProtectKernelTunables=true
+# 禁止修改 cgroup 层级结构
+ProtectControlGroups=true
+# 禁止创建带 SUID 或 SGID 位的文件
+RestrictSUIDSGID=true
+# 放行 SQLite 数据目录写入，该目录同时存放 -wal 与 -shm 文件
+ReadWritePaths=/var/lib/student-verifier
+
+[Install]
+# 在多用户运行级别下随系统启动
+WantedBy=multi-user.target
