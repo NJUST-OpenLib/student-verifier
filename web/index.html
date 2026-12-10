@@ -53,39 +53,7 @@
 
       <!-- 视图一：登录 -->
       <section v-else-if="view === 'login'" class="space-y-4">
-        <div class="rounded-lg border border-gray-200 bg-white p-4">
-          <h2 class="text-base font-semibold">校园统一身份认证直登</h2>
-          <p class="text-sm text-gray-600 mt-1">在校园统一身份认证完成登录后，复制浏览器地址栏中包含回跳参数的完整地址并粘贴到下方。</p>
-
-          <label for="campus-raw-login" class="block text-sm text-gray-700 mt-4 mb-1">带回跳参数的地址</label>
-          <textarea
-            id="campus-raw-login"
-            v-model="login.rawUrl"
-            rows="3"
-            spellcheck="false"
-            class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm break-any focus:outline-none focus:ring-2 focus:ring-blue-500"
-            placeholder="https://bkjw.njust.edu.cn/index?ticket=ST-123"></textarea>
-          <p v-if="login.error" class="text-sm text-red-600 mt-1 break-any">{{ login.error }}</p>
-
-          <div class="mt-3 flex flex-col gap-2 sm:flex-row">
-            <button
-              type="button"
-              @click="campusLogin"
-              :disabled="login.busy || !login.rawUrl.trim()"
-              class="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
-              {{ login.busy ? '核销中' : '核销票据并登录' }}
-            </button>
-            <button
-              type="button"
-              @click="fillCurrentUrl"
-              :disabled="login.busy"
-              class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
-              使用当前页面地址
-            </button>
-          </div>
-        </div>
-
-        <div class="rounded-lg border border-gray-200 bg-white p-4">
+        <div class="rounded-lg border border-gray-200 bg-white p-5">
           <h2 class="text-base font-semibold">账号中心登录</h2>
           <p class="text-sm text-gray-600 mt-1">通过微信或 QQ 登录账号中心后返回本站。</p>
           <p class="text-sm text-gray-600 mt-1" v-if="login.loginUrlExpiresIn > 0">
@@ -96,10 +64,16 @@
             type="button"
             @click="openAuthorize"
             :disabled="login.loginUrlBusy"
-            class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+            class="mt-4 w-full sm:w-auto rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
             {{ login.loginUrlBusy ? '正在获取授权链接' : '打开账号中心授权' }}
           </button>
           <p v-if="login.loginUrlError" class="text-sm text-red-600 mt-2 break-any">{{ login.loginUrlError }}</p>
+        </div>
+
+        <div class="rounded-lg border border-gray-200 bg-white px-4 py-3">
+          <p class="text-xs text-gray-500 leading-relaxed">
+            首次使用本服务的同学，登录后需绑定学号，绑定通道为校园统一身份认证或南京理工大学教育邮箱。
+          </p>
         </div>
       </section>
 
@@ -240,95 +214,77 @@
 
         <!-- 用户中心内容 -->
         <template v-if="tab === 'profile'">
+
+          <!-- 分区一：身份 -->
           <div class="rounded-lg border border-gray-200 bg-white p-4">
-            <h2 class="text-base font-semibold">账号档案</h2>
-            <dl class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <dt class="text-xs text-gray-500">学号</dt>
-                <dd class="text-sm text-gray-900 break-any mt-0.5">{{ student.studentId || '未提供' }}</dd>
+            <div class="flex items-start gap-4">
+              <div class="shrink-0">
+                <img
+                  v-if="avatarUrl && !avatarBroken"
+                  :src="avatarUrl"
+                  alt=""
+                  referrerpolicy="no-referrer"
+                  class="h-14 w-14 rounded-full border border-gray-200 object-cover"
+                  @error="avatarBroken = true">
+                <div
+                  v-else
+                  class="h-14 w-14 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center text-base font-semibold text-gray-600">
+                  {{ avatarText }}
+                </div>
               </div>
-              <div>
-                <dt class="text-xs text-gray-500">教育邮箱</dt>
-                <dd class="text-sm text-gray-900 break-any mt-0.5">{{ student.email || '未提供' }}</dd>
+
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <p class="text-base font-semibold break-any">{{ nicknameDisplay }}</p>
+                  <span
+                    class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium"
+                    :class="student.role === 'admin'
+                      ? 'bg-indigo-50 text-indigo-700'
+                      : 'bg-gray-100 text-gray-700'">
+                    {{ roleLabel }}
+                  </span>
+                </div>
+                <p class="text-sm text-gray-600 mt-1 break-any">学号 {{ student.studentId || '未提供' }}</p>
+                <p class="text-sm text-gray-600 mt-0.5 break-any">教育邮箱 {{ student.email || '未提供' }}</p>
               </div>
-              <div>
-                <dt class="text-xs text-gray-500">邮箱验证状态</dt>
-                <dd class="text-sm text-gray-900 mt-0.5">{{ student.emailVerified ? '已验证' : '未验证' }}</dd>
-              </div>
-              <div>
-                <dt class="text-xs text-gray-500">当前角色</dt>
-                <dd class="text-sm text-gray-900 mt-0.5">{{ student.role === 'admin' ? '管理员' : '普通用户' }}</dd>
-              </div>
-            </dl>
+            </div>
           </div>
 
+          <!-- 分区二：认证与绑定 -->
           <div class="rounded-lg border border-gray-200 bg-white p-4">
-            <h2 class="text-base font-semibold">设置站内密码</h2>
-            <p class="text-sm text-gray-600 mt-1">设置后可用学号与密码登录账号中心。</p>
-
-            <label for="new-password" class="block text-sm text-gray-700 mt-3 mb-1">新密码</label>
-            <input
-              id="new-password"
-              v-model="password.next"
-              type="password"
-              autocomplete="new-password"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-            <p v-if="password.errorNext" class="text-sm text-red-600 mt-1">{{ password.errorNext }}</p>
-
-            <label for="confirm-password" class="block text-sm text-gray-700 mt-3 mb-1">确认密码</label>
-            <input
-              id="confirm-password"
-              v-model="password.confirm"
-              type="password"
-              autocomplete="new-password"
-              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-            <p v-if="password.errorConfirm" class="text-sm text-red-600 mt-1">{{ password.errorConfirm }}</p>
-            <p v-if="password.error" class="text-sm text-red-600 mt-1 break-any">{{ password.error }}</p>
-            <p v-if="password.done" class="text-sm text-green-700 mt-1 break-any">{{ password.done }}</p>
-
-            <button
-              type="button"
-              @click="submitPassword"
-              :disabled="password.busy"
-              class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
-              {{ password.busy ? '提交中' : '设置站内密码' }}
-            </button>
-          </div>
-
-          <div class="rounded-lg border border-gray-200 bg-white p-4">
-            <h2 class="text-base font-semibold">账号绑定</h2>
-            <dl class="mt-3 space-y-3">
-              <div>
-                <dt class="text-xs text-gray-500">账号中心标识</dt>
-                <dd class="text-sm text-gray-900 break-any mt-0.5">{{ account.casdoorUser || '未提供' }}</dd>
+            <h2 class="text-base font-semibold">认证与绑定</h2>
+            <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <div
+                v-for="badge in badges"
+                :key="badge.name"
+                class="rounded-lg border border-gray-200 px-3 py-2.5">
+                <div class="flex items-center gap-2">
+                  <span class="h-1.5 w-1.5 rounded-full" :class="badge.ok ? 'bg-green-500' : 'bg-gray-300'"></span>
+                  <p class="text-sm text-gray-900">{{ badge.name }}</p>
+                </div>
+                <p class="text-xs mt-1" :class="badge.ok ? 'text-green-700' : 'text-gray-500'">{{ badge.text }}</p>
               </div>
-              <div>
-                <dt class="text-xs text-gray-500">校园票据绑定</dt>
-                <dd class="text-sm text-gray-900 mt-0.5">{{ bindings.casBound ? '已绑定' : '未绑定' }}</dd>
-              </div>
-              <div>
-                <dt class="text-xs text-gray-500">教育邮箱绑定</dt>
-                <dd class="text-sm text-gray-900 mt-0.5">{{ bindings.emailBound ? '已绑定' : '未绑定' }}</dd>
-              </div>
-            </dl>
-            <p class="text-sm text-gray-600 mt-3">微信与 QQ 绑定在账号中心完成，完成后可从此处登录。</p>
+            </div>
 
             <div class="mt-3 flex flex-col gap-2 sm:flex-row">
               <button
                 type="button"
                 @click="openAccountCenter"
                 :disabled="!account.centerUrl"
-                class="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+                class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
                 前往账号中心
               </button>
               <button
                 v-if="!bindings.emailBound"
                 type="button"
-                @click="emailCardOpen = !emailCardOpen"
+                @click="toggleEmailCard"
                 class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm">
                 {{ emailCardOpen ? '收起邮箱验证' : '验证教育邮箱' }}
               </button>
             </div>
+            <p class="text-xs text-gray-500 mt-2">
+              微信、QQ、手机号的绑定与解绑在账号中心内完成，本站只读取绑定结果。
+            </p>
           </div>
 
           <!-- 教育邮箱验证（已绑定会话无需学号） -->
@@ -369,6 +325,110 @@
               class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
               {{ email.confirming ? '提交中' : '提交验证码' }}
             </button>
+          </div>
+
+          <!-- 分区三：账号管理 -->
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <h2 class="text-base font-semibold">账号管理</h2>
+
+            <!-- 昵称 -->
+            <div class="mt-3">
+              <label for="nickname-input" class="block text-sm text-gray-700 mb-1">昵称</label>
+              <div class="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="nickname-input"
+                  v-model="nickname.value"
+                  type="text"
+                  maxlength="32"
+                  autocomplete="nickname"
+                  class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="设置后在账号中心同步显示">
+                <button
+                  type="button"
+                  @click="saveNickname"
+                  :disabled="nickname.busy || !nickname.value.trim()"
+                  class="shrink-0 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+                  {{ nickname.busy ? '保存中' : '保存' }}
+                </button>
+              </div>
+              <p v-if="nickname.error" class="text-sm text-red-600 mt-1 break-any">{{ nickname.error }}</p>
+              <p v-if="nickname.done" class="text-sm text-green-700 mt-1">{{ nickname.done }}</p>
+            </div>
+
+            <div class="mt-4 pt-4 border-t border-gray-100">
+              <div class="flex items-center justify-between gap-3">
+                <h3 class="text-sm font-semibold text-gray-700">设置站内密码</h3>
+                <span
+                  class="inline-flex items-center rounded-md px-2 py-0.5 text-xs"
+                  :class="account.hasCustomPassword ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'">
+                  {{ account.hasCustomPassword ? '已设置' : '未设置' }}
+                </span>
+              </div>
+              <p class="text-sm text-gray-600 mt-1">设置后可用学号与密码登录账号中心，无需旧密码。</p>
+
+              <label for="new-password" class="block text-sm text-gray-700 mt-3 mb-1">新密码</label>
+              <input
+                id="new-password"
+                v-model="password.next"
+                type="password"
+                autocomplete="new-password"
+                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <p v-if="password.errorNext" class="text-sm text-red-600 mt-1">{{ password.errorNext }}</p>
+
+              <label for="confirm-password" class="block text-sm text-gray-700 mt-3 mb-1">确认密码</label>
+              <input
+                id="confirm-password"
+                v-model="password.confirm"
+                type="password"
+                autocomplete="new-password"
+                class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <p v-if="password.errorConfirm" class="text-sm text-red-600 mt-1">{{ password.errorConfirm }}</p>
+              <p v-if="password.error" class="text-sm text-red-600 mt-1 break-any">{{ password.error }}</p>
+              <p v-if="password.done" class="text-sm text-green-700 mt-1 break-any">{{ password.done }}</p>
+
+              <button
+                type="button"
+                @click="submitPassword"
+                :disabled="password.busy"
+                class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+                {{ password.busy ? '提交中' : '设置站内密码' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 分区四：最近登录 -->
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <div class="flex items-center justify-between gap-3">
+              <h2 class="text-base font-semibold">最近登录</h2>
+              <button
+                type="button"
+                @click="loadHistory"
+                :disabled="history.loading"
+                class="text-sm text-gray-700 bg-white border border-gray-200 rounded-lg px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed">
+                {{ history.loading ? '刷新中' : '刷新' }}
+              </button>
+            </div>
+
+            <p v-if="history.loading" class="text-sm text-gray-600 mt-3">加载中</p>
+            <div v-else-if="history.error" class="mt-3">
+              <p class="text-sm text-red-600 break-any">{{ history.error }}</p>
+              <button
+                type="button"
+                @click="loadHistory"
+                class="mt-2 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium">
+                重新加载
+              </button>
+            </div>
+            <p v-else-if="!history.items.length" class="text-sm text-gray-600 mt-3">暂无登录记录</p>
+            <ul v-else class="mt-3 divide-y divide-gray-100">
+              <li v-for="(row, index) in history.items" :key="index" class="py-2.5 first:pt-0 last:pb-0">
+                <div class="flex items-center justify-between gap-3">
+                  <p class="text-sm text-gray-900">{{ row.method }}</p>
+                  <p class="text-xs text-gray-500 whitespace-nowrap">{{ formatTime(row.createdAt) }}</p>
+                </div>
+                <p class="text-xs text-gray-500 mt-0.5 break-any">来源 {{ row.clientIp || '未知' }}</p>
+              </li>
+            </ul>
           </div>
         </template>
 
@@ -446,7 +506,6 @@
           <!-- 配置 -->
           <div class="rounded-lg border border-gray-200 bg-white p-4">
             <h2 class="text-base font-semibold">系统配置</h2>
-
             <p v-if="settings.loading" class="text-sm text-gray-600 mt-3">加载中</p>
             <div v-else-if="settings.error" class="mt-3">
               <p class="text-sm text-red-600 break-any">{{ settings.error }}</p>
@@ -613,13 +672,11 @@
         profileLoading: false,
         profileError: '',
         tab: 'profile',
-        emailCardOpen: false
+        emailCardOpen: false,
+        avatarBroken: false
       });
 
       var login = reactive({
-        rawUrl: '',
-        busy: false,
-        error: '',
         loginUrlBusy: false,
         loginUrlError: '',
         loginUrlExpiresIn: 0
@@ -652,6 +709,19 @@
         errorNext: '',
         errorConfirm: '',
         done: ''
+      });
+
+      var nickname = reactive({
+        value: '',
+        busy: false,
+        error: '',
+        done: ''
+      });
+
+      var history = reactive({
+        loading: false,
+        error: '',
+        items: []
       });
 
       var overview = reactive({
@@ -839,6 +909,14 @@
         return hours + ' 小时 ' + minutes + ' 分';
       }
 
+      function firstRune(text) {
+        if (!text) {
+          return '';
+        }
+        var chars = Array.from(String(text));
+        return chars.length ? chars[0] : '';
+      }
+
       /* ---------- 会话 ---------- */
 
       function applyToken(token) {
@@ -847,6 +925,18 @@
         }
         state.token = token;
         writeToken(token);
+      }
+
+      function syncAccountFields(data) {
+        if (!data || data.pending) {
+          nickname.value = '';
+          history.items = [];
+          return;
+        }
+        var account = data.account || {};
+        nickname.value = account.nickname || '';
+        nickname.error = '';
+        state.avatarBroken = false;
       }
 
       function loadProfile() {
@@ -860,6 +950,10 @@
           .then(function (data) {
             state.profile = data;
             state.booting = false;
+            syncAccountFields(data);
+            if (data && !data.pending) {
+              loadHistory();
+            }
           })
           .catch(function (err) {
             state.profile = null;
@@ -882,13 +976,13 @@
         state.tab = 'profile';
         state.emailCardOpen = false;
         state.notice = null;
+        history.items = [];
+        history.error = '';
         resetLoginForms();
         resetAdminState();
       }
 
       function resetLoginForms() {
-        login.rawUrl = '';
-        login.error = '';
         login.loginUrlError = '';
         login.loginUrlExpiresIn = 0;
         ticket.rawUrl = '';
@@ -907,6 +1001,9 @@
         password.errorNext = '';
         password.errorConfirm = '';
         password.done = '';
+        nickname.value = '';
+        nickname.error = '';
+        nickname.done = '';
       }
 
       function resetAdminState() {
@@ -923,42 +1020,9 @@
 
       /* ---------- 登录 ---------- */
 
-      function fillCurrentUrl() {
-        login.rawUrl = window.location.href;
-        login.error = '';
-      }
-
       function fillCurrentUrlIntoTicket() {
         ticket.rawUrl = window.location.href;
         ticket.error = '';
-      }
-
-      function campusLogin() {
-        var raw = login.rawUrl.trim();
-        if (!raw) {
-          login.error = '请先粘贴带有回跳参数的地址';
-          return;
-        }
-        login.busy = true;
-        login.error = '';
-        request('/api/auth/campus-login', { method: 'POST', body: { rawUrl: raw }, auth: false })
-          .then(function (data) {
-            applyToken(data.token);
-            login.rawUrl = '';
-            if (data.casdoorAccessToken) {
-              var seconds = Number(data.casdoorExpiresIn) || 0;
-              notify('首次建号已同时获取账号中心令牌，有效期 ' + seconds + ' 秒', 'info');
-            }
-            return loadProfile();
-          })
-          .catch(function (err) {
-            if (!err.silent) {
-              login.error = err.message;
-            }
-          })
-          .then(function () {
-            login.busy = false;
-          });
       }
 
       function openAuthorize() {
@@ -1128,6 +1192,69 @@
 
       /* ---------- 用户中心 ---------- */
 
+      function saveNickname() {
+        nickname.error = '';
+        nickname.done = '';
+
+        var value = nickname.value.trim();
+        if (!value) {
+          nickname.error = '昵称不能为空';
+          return;
+        }
+        if (Array.from(value).length > 32) {
+          nickname.error = '昵称最多 32 个字符';
+          return;
+        }
+
+        nickname.busy = true;
+        request('/api/user/nickname', { method: 'POST', body: { nickname: value } })
+          .then(function (data) {
+            var saved = (data && data.nickname) || value;
+            nickname.value = saved;
+            nickname.done = '昵称已保存';
+            state.avatarBroken = false;
+            if (state.profile && state.profile.account) {
+              state.profile.account.nickname = saved;
+            }
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              nickname.error = err.message;
+            }
+          })
+          .then(function () {
+            nickname.busy = false;
+          });
+      }
+
+      function loadHistory() {
+        if (!state.token) {
+          history.items = [];
+          return Promise.resolve();
+        }
+        history.loading = true;
+        history.error = '';
+        return request('/api/user/login-history')
+          .then(function (data) {
+            history.items = (data && data.items) || [];
+          })
+          .catch(function (err) {
+            history.items = [];
+            if (!err.silent) {
+              history.error = err.message;
+            }
+          })
+          .then(function () {
+            history.loading = false;
+          });
+      }
+
+      function toggleEmailCard() {
+        state.emailCardOpen = !state.emailCardOpen;
+        email.sendError = '';
+        email.confirmError = '';
+      }
+
       function submitPassword() {
         password.error = '';
         password.errorNext = '';
@@ -1144,6 +1271,8 @@
           password.errorNext = '密码长度需在 8 到 72 位之间';
         } else if (/\s/.test(next)) {
           password.errorNext = '密码不能包含空格';
+        } else if (!/[A-Za-z]/.test(next) || !/\d/.test(next)) {
+          password.errorNext = '密码需同时包含字母与数字';
         } else if (studentId && next.toLowerCase() === studentId.toLowerCase()) {
           password.errorNext = '密码不能与学号相同';
         }
@@ -1164,6 +1293,10 @@
             password.next = '';
             password.confirm = '';
             password.done = (data && data.message) || '站内密码已设置';
+            if (state.profile && state.profile.account) {
+              state.profile.account.hasCustomPassword = true;
+            }
+            return loadProfile();
           })
           .catch(function (err) {
             if (!err.silent) {
@@ -1316,13 +1449,11 @@
         var hasError = false;
         var payload = {};
         var count = 0;
-        var secretKeys = {};
 
         for (var i = 0; i < settings.catalog.length; i += 1) {
           var key = settings.catalog[i].key;
           var value = settings.form[key];
           if (isSecretKey(key)) {
-            secretKeys[key] = true;
             if (value === undefined || value === null || String(value).trim() === '') {
               continue;
             }
@@ -1456,12 +1587,60 @@
         return student.value.role === 'admin';
       });
 
+      var nicknameDisplay = computed(function () {
+        return account.value.nickname || '未设置昵称';
+      });
+
+      var avatarUrl = computed(function () {
+        return account.value.avatarUrl || '';
+      });
+
+      var avatarText = computed(function () {
+        var name = account.value.nickname || '';
+        if (name) {
+          return firstRune(name);
+        }
+        var sid = student.value.studentId || '';
+        return sid ? sid.slice(-2) : '未';
+      });
+
+      var roleLabel = computed(function () {
+        return student.value.role === 'admin' ? '管理员' : '学生';
+      });
+
+      var badges = computed(function () {
+        return [
+          {
+            name: '校园认证',
+            ok: !!bindings.value.casBound,
+            text: bindings.value.casBound ? '已通过校园统一身份认证' : '未使用校园票据认证'
+          },
+          {
+            name: '教育邮箱',
+            ok: !!bindings.value.emailBound,
+            text: bindings.value.emailBound ? '教育邮箱已验证' : '教育邮箱未验证'
+          },
+          {
+            name: '账号中心',
+            ok: !!account.value.casdoorUser,
+            text: account.value.casdoorUser ? '已关联账号中心账号' : '未关联账号中心账号'
+          }
+        ];
+      });
+
       var headerIdentity = computed(function () {
         if (!state.token) {
           return '';
         }
+        var parts = [];
         if (student.value.studentId) {
-          return '学号 ' + student.value.studentId;
+          parts.push('学号 ' + student.value.studentId);
+        }
+        if (account.value.nickname) {
+          parts.push(account.value.nickname);
+        }
+        if (parts.length) {
+          return parts.join('  ');
         }
         if (pendingMode.value) {
           return '当前账号尚未绑定学号';
@@ -1499,6 +1678,11 @@
         return groups;
       });
 
+      var avatarBroken = computed({
+        get: function () { return state.avatarBroken; },
+        set: function (value) { state.avatarBroken = value; }
+      });
+
       onMounted(function () {
         bootstrap();
       });
@@ -1509,6 +1693,8 @@
         ticket: ticket,
         email: email,
         password: password,
+        nickname: nickname,
+        history: history,
         overview: overview,
         settings: settings,
         smtpTest: smtpTest,
@@ -1519,10 +1705,16 @@
         account: account,
         bindings: bindings,
         isAdmin: isAdmin,
+        nicknameDisplay: nicknameDisplay,
+        avatarUrl: avatarUrl,
+        avatarText: avatarText,
+        roleLabel: roleLabel,
+        badges: badges,
         headerIdentity: headerIdentity,
         casdoorUserLine: casdoorUserLine,
         audits: audits,
         catalogGroups: catalogGroups,
+        avatarBroken: avatarBroken,
         profileError: computed(function () { return state.profileError; }),
         profileLoading: computed(function () { return state.profileLoading; }),
         notice: computed({
@@ -1537,13 +1729,14 @@
           get: function () { return state.emailCardOpen; },
           set: function (value) { state.emailCardOpen = value; }
         }),
-        campusLogin: campusLogin,
         openAuthorize: openAuthorize,
-        fillCurrentUrl: fillCurrentUrl,
         fillCurrentUrlIntoTicket: fillCurrentUrlIntoTicket,
         submitTicket: submitTicket,
         sendEmailCode: sendEmailCode,
         confirmEmailCode: confirmEmailCode,
+        saveNickname: saveNickname,
+        loadHistory: loadHistory,
+        toggleEmailCard: toggleEmailCard,
         submitPassword: submitPassword,
         openAccountCenter: openAccountCenter,
         switchTab: switchTab,
