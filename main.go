@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -109,11 +110,27 @@ func run() error {
 
 	go housekeeping(rootCtx, log, dataStore, settingsService)
 
+	if err := serveUntilSignal(rootCtx, server, nil, log); err != nil {
+		return err
+	}
+	log.Info("服务已停止")
+	return nil
+}
+
+// serveUntilSignal 启动 HTTP 服务并等待停止信号，先完成在途请求再返回。
+// 传入 listener 用于测试固定端口，生产环境传 nil 由服务自行监听。
+func serveUntilSignal(ctx context.Context, server *http.Server, listener net.Listener, log *slog.Logger) error {
 	serveErr := make(chan error, 1)
 	go func() {
 		log.Info("HTTP 服务已启动", "addr", server.Addr)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErr <- err
+		var err error
+		if listener != nil {
+			err = server.Serve(listener)
+		} else {
+			err = server.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- fmt.Errorf("HTTP 服务异常退出: %w", err)
 			return
 		}
 		serveErr <- nil
@@ -121,11 +138,8 @@ func run() error {
 
 	select {
 	case err := <-serveErr:
-		if err != nil {
-			return fmt.Errorf("HTTP 服务异常退出: %w", err)
-		}
-		return nil
-	case <-rootCtx.Done():
+		return err
+	case <-ctx.Done():
 		log.Info("收到停止信号，开始优雅停机")
 	}
 
@@ -137,12 +151,7 @@ func run() error {
 			log.Error("强制关闭监听失败", "error", closeErr.Error())
 		}
 	}
-
-	if err := <-serveErr; err != nil {
-		return fmt.Errorf("HTTP 服务退出异常: %w", err)
-	}
-	log.Info("服务已停止")
-	return nil
+	return <-serveErr
 }
 
 // housekeeping 周期清理过期票据与验证码，避免表持续膨胀。
