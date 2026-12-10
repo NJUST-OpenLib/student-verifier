@@ -1,0 +1,1569 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>南理工校园账号中心</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
+<style>
+  [v-cloak] { display: none; }
+  body { -webkit-text-size-adjust: 100%; }
+  .break-any { overflow-wrap: anywhere; word-break: break-word; }
+</style>
+</head>
+<body class="bg-gray-50 text-gray-900 antialiased">
+<div id="app" v-cloak class="min-h-screen flex flex-col">
+
+  <!-- 顶部窄栏 -->
+  <header class="sticky top-0 z-20 bg-white border-b border-gray-200">
+    <div class="mx-auto w-full max-w-3xl px-4 py-2.5 flex items-center gap-3">
+      <div class="min-w-0 flex-1">
+        <p class="text-sm font-semibold truncate">南理工校园账号中心</p>
+        <p v-if="headerIdentity" class="text-xs text-gray-500 truncate mt-0.5">{{ headerIdentity }}</p>
+      </div>
+      <button
+        v-if="hasToken"
+        type="button"
+        @click="logout"
+        class="shrink-0 text-sm text-gray-700 bg-white border border-gray-200 rounded-lg px-3 py-1.5 hover:bg-gray-50">
+        退出登录
+      </button>
+    </div>
+  </header>
+
+  <main class="flex-1">
+    <div class="mx-auto w-full max-w-3xl px-4 py-5 space-y-4">
+
+      <!-- 全局提示 -->
+      <div
+        v-if="notice"
+        class="rounded-lg border px-4 py-3 text-sm flex items-start gap-3"
+        :class="notice.tone === 'warn'
+          ? 'border-amber-200 bg-amber-50 text-amber-900'
+          : 'border-blue-200 bg-blue-50 text-blue-900'">
+        <span class="break-any flex-1">{{ notice.text }}</span>
+        <button type="button" @click="notice = null" class="shrink-0 text-xs underline">关闭</button>
+      </div>
+
+      <!-- 视图：初始化 -->
+      <section v-if="view === 'boot'" class="rounded-lg border border-gray-200 bg-white px-4 py-10 text-center">
+        <p class="text-sm text-gray-600">正在读取登录状态</p>
+      </section>
+
+      <!-- 视图一：登录 -->
+      <section v-else-if="view === 'login'" class="space-y-4">
+        <div class="rounded-lg border border-gray-200 bg-white p-4">
+          <h2 class="text-base font-semibold">校园统一身份认证直登</h2>
+          <p class="text-sm text-gray-600 mt-1">在校园统一身份认证完成登录后，复制浏览器地址栏中包含回跳参数的完整地址并粘贴到下方。</p>
+
+          <label for="campus-raw-login" class="block text-sm text-gray-700 mt-4 mb-1">带回跳参数的地址</label>
+          <textarea
+            id="campus-raw-login"
+            v-model="login.rawUrl"
+            rows="3"
+            spellcheck="false"
+            class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm break-any focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="https://bkjw.njust.edu.cn/index?ticket=ST-123"></textarea>
+          <p v-if="login.error" class="text-sm text-red-600 mt-1 break-any">{{ login.error }}</p>
+
+          <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+            <button
+              type="button"
+              @click="campusLogin"
+              :disabled="login.busy || !login.rawUrl.trim()"
+              class="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              {{ login.busy ? '核销中' : '核销票据并登录' }}
+            </button>
+            <button
+              type="button"
+              @click="fillCurrentUrl"
+              :disabled="login.busy"
+              class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
+              使用当前页面地址
+            </button>
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-gray-200 bg-white p-4">
+          <h2 class="text-base font-semibold">账号中心登录</h2>
+          <p class="text-sm text-gray-600 mt-1">通过微信或 QQ 登录账号中心后返回本站。</p>
+          <p class="text-sm text-gray-600 mt-1" v-if="login.loginUrlExpiresIn > 0">
+            授权链接在 {{ Math.round(login.loginUrlExpiresIn / 60) }} 分钟内有效。
+          </p>
+
+          <button
+            type="button"
+            @click="openAuthorize"
+            :disabled="login.loginUrlBusy"
+            class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+            {{ login.loginUrlBusy ? '正在获取授权链接' : '打开账号中心授权' }}
+          </button>
+          <p v-if="login.loginUrlError" class="text-sm text-red-600 mt-2 break-any">{{ login.loginUrlError }}</p>
+        </div>
+      </section>
+
+      <!-- 会话读取失败 -->
+      <section v-else-if="view === 'error'" class="rounded-lg border border-gray-200 bg-white p-4">
+        <h2 class="text-base font-semibold">用户信息读取失败</h2>
+        <p class="text-sm text-red-600 mt-2 break-any">{{ profileError }}</p>
+        <button
+          type="button"
+          @click="loadProfile"
+          :disabled="profileLoading"
+          class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+          {{ profileLoading ? '重新加载中' : '重新加载' }}
+        </button>
+      </section>
+
+      <!-- 视图二：待补认证 -->
+      <section v-else-if="view === 'pending'" class="space-y-4">
+        <div class="rounded-lg border border-gray-200 bg-white p-4">
+          <h2 class="text-base font-semibold">待补认证</h2>
+          <p class="text-sm text-gray-600 mt-1">当前账号尚未绑定学号。完成下列任一通道即可使用全部功能。</p>
+          <p class="text-sm text-gray-500 mt-1 break-any" v-if="casdoorUserLine">账号中心标识：{{ casdoorUserLine }}</p>
+        </div>
+
+        <!-- 校园票据补认证 -->
+        <div class="rounded-lg border border-gray-200 bg-white p-4">
+          <h2 class="text-base font-semibold">校园票据补认证</h2>
+          <p class="text-sm text-gray-600 mt-1">复制校园统一身份认证回跳后地址栏中的完整地址。</p>
+
+          <label for="pending-raw" class="block text-sm text-gray-700 mt-3 mb-1">带回跳参数的地址</label>
+          <textarea
+            id="pending-raw"
+            v-model="ticket.rawUrl"
+            rows="3"
+            spellcheck="false"
+            class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm break-any focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="https://bkjw.njust.edu.cn/index?ticket=ST-123"></textarea>
+          <p v-if="ticket.error" class="text-sm text-red-600 mt-1 break-any">{{ ticket.error }}</p>
+
+          <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+            <button
+              type="button"
+              @click="submitTicket"
+              :disabled="ticket.busy || !ticket.rawUrl.trim()"
+              class="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              {{ ticket.busy ? '提交中' : '提交票据' }}
+            </button>
+            <button
+              type="button"
+              @click="fillCurrentUrlIntoTicket"
+              :disabled="ticket.busy"
+              class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
+              使用当前页面地址
+            </button>
+          </div>
+        </div>
+
+        <!-- 教育邮箱补认证 -->
+        <div class="rounded-lg border border-gray-200 bg-white p-4">
+          <h2 class="text-base font-semibold">教育邮箱补认证</h2>
+          <p class="text-sm text-gray-600 mt-1">验证码将发送至学号对应的南京理工大学教育邮箱。</p>
+
+          <label for="pending-student-id" class="block text-sm text-gray-700 mt-3 mb-1">学号</label>
+          <input
+            id="pending-student-id"
+            v-model="email.studentId"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="2026000001">
+          <p v-if="email.studentIdError" class="text-sm text-red-600 mt-1">{{ email.studentIdError }}</p>
+          <p v-if="email.sendError" class="text-sm text-red-600 mt-1 break-any">{{ email.sendError }}</p>
+
+          <button
+            type="button"
+            @click="sendEmailCode"
+            :disabled="email.sending || email.countdown > 0"
+            class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+            <span v-if="email.sending">发送中</span>
+            <span v-else-if="email.countdown > 0">重新发送（{{ email.countdown }} 秒）</span>
+            <span v-else>发送验证码</span>
+          </button>
+
+          <p v-if="email.sentText" class="text-sm text-green-700 mt-2 break-any">{{ email.sentText }}</p>
+
+          <label for="pending-email-code" class="block text-sm text-gray-700 mt-3 mb-1">6 位验证码</label>
+          <input
+            id="pending-email-code"
+            v-model="email.code"
+            type="text"
+            inputmode="numeric"
+            maxlength="6"
+            autocomplete="one-time-code"
+            class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="123456">
+          <p v-if="email.codeError" class="text-sm text-red-600 mt-1">{{ email.codeError }}</p>
+          <p v-if="email.confirmError" class="text-sm text-red-600 mt-1 break-any">{{ email.confirmError }}</p>
+
+          <button
+            type="button"
+            @click="confirmEmailCode"
+            :disabled="email.confirming"
+            class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+            {{ email.confirming ? '提交中' : '提交验证码' }}
+          </button>
+        </div>
+
+        <div class="rounded-lg border border-gray-200 bg-white px-4 py-3">
+          <button
+            type="button"
+            @click="logout"
+            class="text-sm text-gray-700 bg-white border border-gray-200 rounded-lg px-3 py-1.5 hover:bg-gray-50">
+            退出登录
+          </button>
+        </div>
+      </section>
+
+      <!-- 视图三：用户中心 -->
+      <section v-else-if="view === 'center'" class="space-y-4">
+        <!-- 标签页 -->
+        <div class="flex gap-2" v-if="isAdmin">
+          <button
+            type="button"
+            @click="switchTab('profile')"
+            class="rounded-lg px-3 py-1.5 text-sm border"
+            :class="tab === 'profile' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-200'">
+            用户中心
+          </button>
+          <button
+            type="button"
+            @click="switchTab('admin')"
+            class="rounded-lg px-3 py-1.5 text-sm border"
+            :class="tab === 'admin' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-200'">
+            管理面板
+          </button>
+        </div>
+
+        <!-- 用户中心内容 -->
+        <template v-if="tab === 'profile'">
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <h2 class="text-base font-semibold">账号档案</h2>
+            <dl class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <dt class="text-xs text-gray-500">学号</dt>
+                <dd class="text-sm text-gray-900 break-any mt-0.5">{{ student.studentId || '未提供' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-gray-500">教育邮箱</dt>
+                <dd class="text-sm text-gray-900 break-any mt-0.5">{{ student.email || '未提供' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-gray-500">邮箱验证状态</dt>
+                <dd class="text-sm text-gray-900 mt-0.5">{{ student.emailVerified ? '已验证' : '未验证' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-gray-500">当前角色</dt>
+                <dd class="text-sm text-gray-900 mt-0.5">{{ student.role === 'admin' ? '管理员' : '普通用户' }}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <h2 class="text-base font-semibold">设置站内密码</h2>
+            <p class="text-sm text-gray-600 mt-1">设置后可用学号与密码登录账号中心。</p>
+
+            <label for="new-password" class="block text-sm text-gray-700 mt-3 mb-1">新密码</label>
+            <input
+              id="new-password"
+              v-model="password.next"
+              type="password"
+              autocomplete="new-password"
+              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <p v-if="password.errorNext" class="text-sm text-red-600 mt-1">{{ password.errorNext }}</p>
+
+            <label for="confirm-password" class="block text-sm text-gray-700 mt-3 mb-1">确认密码</label>
+            <input
+              id="confirm-password"
+              v-model="password.confirm"
+              type="password"
+              autocomplete="new-password"
+              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <p v-if="password.errorConfirm" class="text-sm text-red-600 mt-1">{{ password.errorConfirm }}</p>
+            <p v-if="password.error" class="text-sm text-red-600 mt-1 break-any">{{ password.error }}</p>
+            <p v-if="password.done" class="text-sm text-green-700 mt-1 break-any">{{ password.done }}</p>
+
+            <button
+              type="button"
+              @click="submitPassword"
+              :disabled="password.busy"
+              class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              {{ password.busy ? '提交中' : '设置站内密码' }}
+            </button>
+          </div>
+
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <h2 class="text-base font-semibold">账号绑定</h2>
+            <dl class="mt-3 space-y-3">
+              <div>
+                <dt class="text-xs text-gray-500">账号中心标识</dt>
+                <dd class="text-sm text-gray-900 break-any mt-0.5">{{ account.casdoorUser || '未提供' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-gray-500">校园票据绑定</dt>
+                <dd class="text-sm text-gray-900 mt-0.5">{{ bindings.casBound ? '已绑定' : '未绑定' }}</dd>
+              </div>
+              <div>
+                <dt class="text-xs text-gray-500">教育邮箱绑定</dt>
+                <dd class="text-sm text-gray-900 mt-0.5">{{ bindings.emailBound ? '已绑定' : '未绑定' }}</dd>
+              </div>
+            </dl>
+            <p class="text-sm text-gray-600 mt-3">微信与 QQ 绑定在账号中心完成，完成后可从此处登录。</p>
+
+            <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                @click="openAccountCenter"
+                :disabled="!account.centerUrl"
+                class="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+                前往账号中心
+              </button>
+              <button
+                v-if="!bindings.emailBound"
+                type="button"
+                @click="emailCardOpen = !emailCardOpen"
+                class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm">
+                {{ emailCardOpen ? '收起邮箱验证' : '验证教育邮箱' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 教育邮箱验证（已绑定会话无需学号） -->
+          <div v-if="emailCardOpen && !bindings.emailBound" class="rounded-lg border border-gray-200 bg-white p-4">
+            <h2 class="text-base font-semibold">验证教育邮箱</h2>
+            <p class="text-sm text-gray-600 mt-1">验证码将发送至已绑定的教育邮箱。</p>
+            <p v-if="email.sendError" class="text-sm text-red-600 mt-2 break-any">{{ email.sendError }}</p>
+
+            <button
+              type="button"
+              @click="sendEmailCode"
+              :disabled="email.sending || email.countdown > 0"
+              class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              <span v-if="email.sending">发送中</span>
+              <span v-else-if="email.countdown > 0">重新发送（{{ email.countdown }} 秒）</span>
+              <span v-else>发送验证码</span>
+            </button>
+
+            <p v-if="email.sentText" class="text-sm text-green-700 mt-2 break-any">{{ email.sentText }}</p>
+
+            <label for="center-email-code" class="block text-sm text-gray-700 mt-3 mb-1">6 位验证码</label>
+            <input
+              id="center-email-code"
+              v-model="email.code"
+              type="text"
+              inputmode="numeric"
+              maxlength="6"
+              autocomplete="one-time-code"
+              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="123456">
+            <p v-if="email.codeError" class="text-sm text-red-600 mt-1">{{ email.codeError }}</p>
+            <p v-if="email.confirmError" class="text-sm text-red-600 mt-1 break-any">{{ email.confirmError }}</p>
+
+            <button
+              type="button"
+              @click="confirmEmailCode"
+              :disabled="email.confirming"
+              class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              {{ email.confirming ? '提交中' : '提交验证码' }}
+            </button>
+          </div>
+        </template>
+
+        <!-- 视图四：管理面板 -->
+        <template v-else>
+          <!-- 概览 -->
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <div class="flex items-center justify-between gap-3">
+              <h2 class="text-base font-semibold">服务概览</h2>
+              <button
+                type="button"
+                @click="loadOverview"
+                :disabled="overview.loading"
+                class="text-sm text-gray-700 bg-white border border-gray-200 rounded-lg px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed">
+                {{ overview.loading ? '刷新中' : '刷新' }}
+              </button>
+            </div>
+
+            <p v-if="overview.loading" class="text-sm text-gray-600 mt-3">加载中</p>
+            <div v-else-if="overview.error" class="mt-3">
+              <p class="text-sm text-red-600 break-any">{{ overview.error }}</p>
+              <button
+                type="button"
+                @click="loadOverview"
+                class="mt-2 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium">
+                重新加载
+              </button>
+            </div>
+            <div v-else-if="!overview.data" class="mt-3">
+              <p class="text-sm text-gray-600">暂无概览数据</p>
+            </div>
+            <template v-else>
+              <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div class="rounded-lg border border-gray-200 px-3 py-3">
+                  <p class="text-xs text-gray-500">学生总数</p>
+                  <p class="text-lg font-semibold mt-1">{{ overview.data.students }}</p>
+                </div>
+                <div class="rounded-lg border border-gray-200 px-3 py-3">
+                  <p class="text-xs text-gray-500">24 小时事件数</p>
+                  <p class="text-lg font-semibold mt-1">{{ overview.data.events24h }}</p>
+                </div>
+                <div class="rounded-lg border border-gray-200 px-3 py-3">
+                  <p class="text-xs text-gray-500">运行时长</p>
+                  <p class="text-base font-semibold mt-1 break-any">{{ formatDuration(overview.data.uptimeSeconds) }}</p>
+                </div>
+              </div>
+
+              <h3 class="text-sm font-semibold text-gray-700 mt-4">最近审计日志</h3>
+              <p v-if="!audits.length" class="text-sm text-gray-600 mt-2">暂无审计记录</p>
+              <div v-else class="mt-2 overflow-x-auto">
+                <table class="min-w-full text-sm">
+                  <thead>
+                    <tr class="text-left text-xs text-gray-500 border-b border-gray-200">
+                      <th class="py-2 pr-3 font-medium whitespace-nowrap">时间</th>
+                      <th class="py-2 pr-3 font-medium whitespace-nowrap">事件</th>
+                      <th class="py-2 pr-3 font-medium whitespace-nowrap">学号</th>
+                      <th class="py-2 pr-3 font-medium whitespace-nowrap">来源 IP</th>
+                      <th class="py-2 font-medium">详情</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in audits" :key="row.id" class="border-b border-gray-100 last:border-0">
+                      <td class="py-2 pr-3 whitespace-nowrap text-gray-700">{{ formatTime(row.createdAt) }}</td>
+                      <td class="py-2 pr-3 whitespace-nowrap text-gray-700">{{ row.event }}</td>
+                      <td class="py-2 pr-3 whitespace-nowrap text-gray-700">{{ row.studentId || '未提供' }}</td>
+                      <td class="py-2 pr-3 whitespace-nowrap text-gray-700">{{ row.clientIp || '未提供' }}</td>
+                      <td class="py-2 text-gray-600 break-any">{{ row.detail || '无' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+          </div>
+
+          <!-- 配置 -->
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <h2 class="text-base font-semibold">系统配置</h2>
+
+            <p v-if="settings.loading" class="text-sm text-gray-600 mt-3">加载中</p>
+            <div v-else-if="settings.error" class="mt-3">
+              <p class="text-sm text-red-600 break-any">{{ settings.error }}</p>
+              <button
+                type="button"
+                @click="loadSettings"
+                class="mt-2 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium">
+                重新加载
+              </button>
+            </div>
+            <p v-else-if="!catalogGroups.length" class="text-sm text-gray-600 mt-3">暂无可配置项</p>
+            <template v-else>
+              <div class="mt-3 space-y-4">
+                <section v-for="group in catalogGroups" :key="group.name">
+                  <h3 class="text-sm font-semibold text-gray-700">{{ group.name }}</h3>
+                  <div class="mt-2 space-y-3">
+                    <div v-for="item in group.items" :key="item.key">
+                      <label :for="fieldId(item.key)" class="block text-sm text-gray-700 mb-1">{{ item.label }}</label>
+
+                      <input
+                        v-if="isSecretKey(item.key)"
+                        :id="fieldId(item.key)"
+                        v-model="settings.form[item.key]"
+                        type="password"
+                        autocomplete="new-password"
+                        placeholder="留空表示保持原值"
+                        class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+
+                      <div v-else-if="item.key === 'smtp.mock_enabled'" class="flex items-center gap-2">
+                        <input
+                          :id="fieldId(item.key)"
+                          type="checkbox"
+                          class="h-4 w-4 rounded border-gray-300"
+                          :checked="settings.form[item.key] === 'true'"
+                          @change="setBoolSetting(item.key, $event.target.checked)">
+                        <span class="text-sm text-gray-600">{{ settings.form[item.key] === 'true' ? '已启用' : '未启用' }}</span>
+                      </div>
+
+                      <input
+                        v-else-if="isNumberKey(item.key)"
+                        :id="fieldId(item.key)"
+                        v-model="settings.form[item.key]"
+                        type="number"
+                        class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+
+                      <input
+                        v-else
+                        :id="fieldId(item.key)"
+                        v-model="settings.form[item.key]"
+                        type="text"
+                        spellcheck="false"
+                        class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm break-any focus:outline-none focus:ring-2 focus:ring-blue-500">
+
+                      <p v-if="settings.fieldErrors[item.key]" class="text-sm text-red-600 mt-1">
+                        {{ settings.fieldErrors[item.key] }}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+              </div>
+
+              <p v-if="settings.errorMessage" class="text-sm text-red-600 mt-3 break-any">{{ settings.errorMessage }}</p>
+              <p v-if="settings.savedMessage" class="text-sm text-green-700 mt-3">{{ settings.savedMessage }}</p>
+
+              <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  @click="saveSettings"
+                  :disabled="settings.saving"
+                  class="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+                  {{ settings.saving ? '保存中' : '保存配置' }}
+                </button>
+                <button
+                  type="button"
+                  @click="resetSettings"
+                  :disabled="settings.saving"
+                  class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                  重置为当前值
+                </button>
+              </div>
+            </template>
+          </div>
+
+          <!-- SMTP 测试 -->
+          <div class="rounded-lg border border-gray-200 bg-white p-4">
+            <h2 class="text-base font-semibold">SMTP 发信测试</h2>
+            <p class="text-sm text-gray-600 mt-1">向指定收件人发送一封测试邮件，用于确认邮件通道可用。</p>
+
+            <label for="smtp-test-to" class="block text-sm text-gray-700 mt-3 mb-1">收件人邮箱</label>
+            <input
+              id="smtp-test-to"
+              v-model="smtpTest.to"
+              type="text"
+              inputmode="email"
+              autocomplete="off"
+              class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm break-any focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="name@njust.edu.cn">
+            <p v-if="smtpTest.toError" class="text-sm text-red-600 mt-1">{{ smtpTest.toError }}</p>
+            <p v-if="smtpTest.error" class="text-sm text-red-600 mt-1 break-any">{{ smtpTest.error }}</p>
+
+            <button
+              type="button"
+              @click="sendTestMail"
+              :disabled="smtpTest.busy"
+              class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
+              {{ smtpTest.busy ? '发送中' : '发送测试邮件' }}
+            </button>
+
+            <div v-if="smtpTest.result" class="mt-3">
+              <p class="text-sm text-green-700">发送成功，耗时 {{ smtpTest.result.latencyMs || 0 }} 毫秒</p>
+              <p v-if="smtpTest.result.mock" class="text-sm text-amber-700 mt-1">当前为 Mock 发信，邮件未真实投递</p>
+            </div>
+          </div>
+        </template>
+      </section>
+
+      <p class="text-xs text-gray-400 text-center pt-2">南理工校园账号中心</p>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var TOKEN_KEY = 'sv_token';
+  var createApp = Vue.createApp;
+  var ref = Vue.ref;
+  var reactive = Vue.reactive;
+  var computed = Vue.computed;
+  var onMounted = Vue.onMounted;
+
+  function readToken() {
+    try {
+      return window.localStorage.getItem(TOKEN_KEY) || '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function writeToken(token) {
+    try {
+      window.localStorage.setItem(TOKEN_KEY, token);
+    } catch (err) {
+      /* 本地存储不可用时保持内存态 */
+    }
+  }
+
+  function dropToken() {
+    try {
+      window.localStorage.removeItem(TOKEN_KEY);
+    } catch (err) {
+      /* 忽略存储异常 */
+    }
+  }
+
+  createApp({
+    setup: function () {
+      var state = reactive({
+        token: readToken(),
+        booting: true,
+        notice: null,
+        profile: null,
+        profileLoading: false,
+        profileError: '',
+        tab: 'profile',
+        emailCardOpen: false
+      });
+
+      var login = reactive({
+        rawUrl: '',
+        busy: false,
+        error: '',
+        loginUrlBusy: false,
+        loginUrlError: '',
+        loginUrlExpiresIn: 0
+      });
+
+      var ticket = reactive({
+        rawUrl: '',
+        busy: false,
+        error: ''
+      });
+
+      var email = reactive({
+        studentId: '',
+        studentIdError: '',
+        code: '',
+        codeError: '',
+        sending: false,
+        confirming: false,
+        sendError: '',
+        confirmError: '',
+        sentText: '',
+        countdown: 0
+      });
+
+      var password = reactive({
+        next: '',
+        confirm: '',
+        busy: false,
+        error: '',
+        errorNext: '',
+        errorConfirm: '',
+        done: ''
+      });
+
+      var overview = reactive({
+        loading: false,
+        error: '',
+        data: null
+      });
+
+      var settings = reactive({
+        loading: false,
+        error: '',
+        saving: false,
+        savedMessage: '',
+        errorMessage: '',
+        items: [],
+        editableKeys: [],
+        catalog: [],
+        form: {},
+        fieldErrors: {}
+      });
+
+      var smtpTest = reactive({
+        to: '',
+        toError: '',
+        busy: false,
+        error: '',
+        result: null
+      });
+
+      var timers = { countdown: null };
+
+      /* ---------- 统一请求层 ---------- */
+
+      function request(path, options) {
+        var opts = options || {};
+        var method = opts.method || 'GET';
+        var body = opts.body;
+        var auth = opts.auth !== false;
+
+        var headers = {};
+        var token = readToken();
+        if (auth && token) {
+          headers['Authorization'] = 'Bearer ' + token;
+        }
+        if (body !== undefined) {
+          headers['Content-Type'] = 'application/json';
+        }
+
+        var init = { method: method, headers: headers };
+        if (body !== undefined) {
+          init.body = JSON.stringify(body);
+        }
+
+        return fetch(path, init)
+          .then(function (res) {
+            return res.text().then(function (text) {
+              return { status: res.status, text: text };
+            });
+          })
+          .catch(function () {
+            var netErr = new Error('网络请求失败，请检查网络连接后重试');
+            netErr.code = 'network_error';
+            throw netErr;
+          })
+          .then(function (result) {
+            var payload = null;
+            if (result.text) {
+              try {
+                payload = JSON.parse(result.text);
+              } catch (err) {
+                payload = null;
+              }
+            }
+
+            var backendMessage = payload && payload.error && payload.error.message
+              ? String(payload.error.message)
+              : '';
+            var backendCode = payload && payload.error && payload.error.code
+              ? String(payload.error.code)
+              : '';
+
+            if (result.status === 401) {
+              dropToken();
+              state.token = '';
+              state.profile = null;
+              state.tab = 'profile';
+              state.emailCardOpen = false;
+              notify('登录状态已失效，请重新登录', 'warn');
+              var authErr = new Error(backendMessage || '登录状态已失效，请重新登录');
+              authErr.code = backendCode || 'unauthorized';
+              authErr.silent = true;
+              throw authErr;
+            }
+
+            if (result.status === 403 && backendCode === 'verification_required') {
+              var verifyMessage = backendMessage || '需要完成身份验证';
+              notify(verifyMessage, 'warn');
+              var verifyErr = new Error(verifyMessage);
+              verifyErr.code = 'verification_required';
+              verifyErr.silent = true;
+              throw verifyErr;
+            }
+
+            if (!payload) {
+              var formatErr = new Error('服务返回了无法解析的响应');
+              formatErr.code = 'invalid_response';
+              throw formatErr;
+            }
+
+            if (payload.ok !== true) {
+              var apiErr = new Error(backendMessage || '请求失败');
+              apiErr.code = backendCode || 'internal_error';
+              throw apiErr;
+            }
+
+            return payload.data;
+          });
+      }
+
+      /* ---------- 通用工具 ---------- */
+
+      function notify(text, tone) {
+        state.notice = { text: text, tone: tone || 'info' };
+      }
+
+      function stripParams(names) {
+        try {
+          var url = new URL(window.location.href);
+          var changed = false;
+          for (var i = 0; i < names.length; i += 1) {
+            if (url.searchParams.has(names[i])) {
+              url.searchParams.delete(names[i]);
+              changed = true;
+            }
+          }
+          if (changed) {
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          }
+        } catch (err) {
+          /* 历史记录不可用时忽略 */
+        }
+      }
+
+      function stopCountdown() {
+        if (timers.countdown !== null) {
+          window.clearInterval(timers.countdown);
+          timers.countdown = null;
+        }
+      }
+
+      function startCountdown(seconds) {
+        stopCountdown();
+        email.countdown = Math.max(0, Math.floor(Number(seconds) || 0));
+        if (email.countdown <= 0) {
+          return;
+        }
+        timers.countdown = window.setInterval(function () {
+          email.countdown = email.countdown - 1;
+          if (email.countdown <= 0) {
+            email.countdown = 0;
+            stopCountdown();
+          }
+        }, 1000);
+      }
+
+      function formatTime(value) {
+        if (!value) {
+          return '未知';
+        }
+        var date = new Date(value);
+        if (isNaN(date.getTime())) {
+          return String(value);
+        }
+        function pad(n) {
+          return n < 10 ? '0' + n : String(n);
+        }
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+          + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+      }
+
+      function formatDuration(seconds) {
+        var total = Math.max(0, Math.floor(Number(seconds) || 0));
+        var hours = Math.floor(total / 3600);
+        var minutes = Math.floor((total % 3600) / 60);
+        return hours + ' 小时 ' + minutes + ' 分';
+      }
+
+      /* ---------- 会话 ---------- */
+
+      function applyToken(token) {
+        if (!token) {
+          return;
+        }
+        state.token = token;
+        writeToken(token);
+      }
+
+      function loadProfile() {
+        if (!state.token) {
+          state.booting = false;
+          return Promise.resolve();
+        }
+        state.profileLoading = true;
+        state.profileError = '';
+        return request('/api/user/profile')
+          .then(function (data) {
+            state.profile = data;
+            state.booting = false;
+          })
+          .catch(function (err) {
+            state.profile = null;
+            if (!err.silent) {
+              state.profileError = err.message;
+            }
+          })
+          .then(function () {
+            state.profileLoading = false;
+            state.booting = false;
+          });
+      }
+
+      function logout() {
+        dropToken();
+        stopCountdown();
+        state.token = '';
+        state.profile = null;
+        state.profileError = '';
+        state.tab = 'profile';
+        state.emailCardOpen = false;
+        state.notice = null;
+        resetLoginForms();
+        resetAdminState();
+      }
+
+      function resetLoginForms() {
+        login.rawUrl = '';
+        login.error = '';
+        login.loginUrlError = '';
+        login.loginUrlExpiresIn = 0;
+        ticket.rawUrl = '';
+        ticket.error = '';
+        email.studentId = '';
+        email.studentIdError = '';
+        email.code = '';
+        email.codeError = '';
+        email.sendError = '';
+        email.confirmError = '';
+        email.sentText = '';
+        email.countdown = 0;
+        password.next = '';
+        password.confirm = '';
+        password.error = '';
+        password.errorNext = '';
+        password.errorConfirm = '';
+        password.done = '';
+      }
+
+      function resetAdminState() {
+        overview.data = null;
+        overview.error = '';
+        settings.items = [];
+        settings.catalog = [];
+        settings.form = {};
+        settings.fieldErrors = {};
+        settings.error = '';
+        settings.savedMessage = '';
+        settings.errorMessage = '';
+      }
+
+      /* ---------- 登录 ---------- */
+
+      function fillCurrentUrl() {
+        login.rawUrl = window.location.href;
+        login.error = '';
+      }
+
+      function fillCurrentUrlIntoTicket() {
+        ticket.rawUrl = window.location.href;
+        ticket.error = '';
+      }
+
+      function campusLogin() {
+        var raw = login.rawUrl.trim();
+        if (!raw) {
+          login.error = '请先粘贴带有回跳参数的地址';
+          return;
+        }
+        login.busy = true;
+        login.error = '';
+        request('/api/auth/campus-login', { method: 'POST', body: { rawUrl: raw }, auth: false })
+          .then(function (data) {
+            applyToken(data.token);
+            login.rawUrl = '';
+            if (data.casdoorAccessToken) {
+              var seconds = Number(data.casdoorExpiresIn) || 0;
+              notify('首次建号已同时获取账号中心令牌，有效期 ' + seconds + ' 秒', 'info');
+            }
+            return loadProfile();
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              login.error = err.message;
+            }
+          })
+          .then(function () {
+            login.busy = false;
+          });
+      }
+
+      function openAuthorize() {
+        login.loginUrlBusy = true;
+        login.loginUrlError = '';
+        request('/api/auth/login-url', { auth: false })
+          .then(function (data) {
+            login.loginUrlExpiresIn = Number(data.expiresIn) || 0;
+            window.location.href = data.authorizeUrl;
+          })
+          .catch(function (err) {
+            login.loginUrlBusy = false;
+            if (!err.silent) {
+              login.loginUrlError = err.message;
+            }
+          });
+      }
+
+      function exchangeOAuthCode(code) {
+        return request('/api/auth/oauth-exchange', { method: 'POST', body: { code: code }, auth: false })
+          .then(function (data) {
+            applyToken(data.token);
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              notify(err.message, 'warn');
+            }
+          });
+      }
+
+      function bootstrap() {
+        var url;
+        var oauthCode = '';
+        var oauthError = '';
+        try {
+          url = new URL(window.location.href);
+          oauthCode = url.searchParams.get('oauthCode') || '';
+          oauthError = url.searchParams.get('oauthError') || '';
+        } catch (err) {
+          url = null;
+        }
+
+        if (oauthError) {
+          notify(oauthError, 'warn');
+          stripParams(['oauthError']);
+        }
+
+        var step = Promise.resolve();
+        if (oauthCode) {
+          step = exchangeOAuthCode(oauthCode).then(function () {
+            stripParams(['oauthCode', 'oauthError']);
+          });
+        }
+
+        return step.then(function () {
+          if (!state.token) {
+            state.booting = false;
+            return null;
+          }
+          return loadProfile();
+        });
+      }
+
+      /* ---------- 待补认证 ---------- */
+
+      function submitTicket() {
+        var raw = ticket.rawUrl.trim();
+        if (!raw) {
+          ticket.error = '请先粘贴带有回跳参数的地址';
+          return;
+        }
+        ticket.busy = true;
+        ticket.error = '';
+        request('/api/verify/cas/ticket', { method: 'POST', body: { rawUrl: raw } })
+          .then(function (data) {
+            applyToken(data.token);
+            ticket.rawUrl = '';
+            notify('校园票据已完成核销', 'info');
+            return loadProfile();
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              ticket.error = err.message;
+            }
+          })
+          .then(function () {
+            ticket.busy = false;
+          });
+      }
+
+      function sendEmailCode() {
+        email.sendError = '';
+        email.studentIdError = '';
+        email.confirmError = '';
+        email.sentText = '';
+
+        var body = {};
+        if (!isBoundUser()) {
+          var studentId = email.studentId.trim();
+          if (!studentId) {
+            email.studentIdError = '请输入学号';
+            return;
+          }
+          body.studentId = studentId;
+        }
+
+        email.sending = true;
+        request('/api/verify/email/send', { method: 'POST', body: body })
+          .then(function (data) {
+            var minutes = Math.max(1, Math.round((Number(data.expiresIn) || 300) / 60));
+            email.sentText = '验证码已发送至 ' + (data.email || '教育邮箱') + '，' + minutes + ' 分钟内有效';
+            startCountdown(Number(data.expiresIn) || 300);
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              email.sendError = err.message;
+            }
+          })
+          .then(function () {
+            email.sending = false;
+          });
+      }
+
+      function confirmEmailCode() {
+        email.codeError = '';
+        email.confirmError = '';
+
+        var code = email.code.trim();
+        if (!/^\d{6}$/.test(code)) {
+          email.codeError = '请输入 6 位数字验证码';
+          return;
+        }
+
+        var body = { code: code };
+        if (!isBoundUser()) {
+          var studentId = email.studentId.trim();
+          if (!studentId) {
+            email.studentIdError = '请输入学号';
+            return;
+          }
+          body.studentId = studentId;
+        }
+
+        email.confirming = true;
+        request('/api/verify/email/confirm', { method: 'POST', body: body })
+          .then(function (data) {
+            if (data && data.token) {
+              applyToken(data.token);
+            }
+            email.code = '';
+            email.sentText = '';
+            stopCountdown();
+            email.countdown = 0;
+            state.emailCardOpen = false;
+            notify('教育邮箱已验证', 'info');
+            return loadProfile();
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              email.confirmError = err.message;
+            }
+          })
+          .then(function () {
+            email.confirming = false;
+          });
+      }
+
+      /* ---------- 用户中心 ---------- */
+
+      function submitPassword() {
+        password.error = '';
+        password.errorNext = '';
+        password.errorConfirm = '';
+        password.done = '';
+
+        var next = password.next;
+        var confirm = password.confirm;
+        var studentId = (state.profile && state.profile.student && state.profile.student.studentId) || '';
+
+        if (!next) {
+          password.errorNext = '请输入新密码';
+        } else if (next.length < 8 || next.length > 72) {
+          password.errorNext = '密码长度需在 8 到 72 位之间';
+        } else if (/\s/.test(next)) {
+          password.errorNext = '密码不能包含空格';
+        } else if (studentId && next.toLowerCase() === studentId.toLowerCase()) {
+          password.errorNext = '密码不能与学号相同';
+        }
+
+        if (!confirm) {
+          password.errorConfirm = '请再次输入新密码';
+        } else if (next && confirm !== next) {
+          password.errorConfirm = '两次输入的密码不一致';
+        }
+
+        if (password.errorNext || password.errorConfirm) {
+          return;
+        }
+
+        password.busy = true;
+        request('/api/user/set-password', { method: 'POST', body: { password: next, confirmPassword: confirm } })
+          .then(function (data) {
+            password.next = '';
+            password.confirm = '';
+            password.done = (data && data.message) || '站内密码已设置';
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              password.error = err.message;
+            }
+          })
+          .then(function () {
+            password.busy = false;
+          });
+      }
+
+      function openAccountCenter() {
+        var url = state.profile && state.profile.account ? state.profile.account.centerUrl : '';
+        if (!url) {
+          return;
+        }
+        window.open(url, '_blank', 'noopener');
+      }
+
+      function switchTab(name) {
+        state.tab = name;
+        if (name === 'admin') {
+          if (!overview.data && !overview.loading) {
+            loadOverview();
+          }
+          if (!settings.catalog.length && !settings.loading) {
+            loadSettings();
+          }
+        }
+      }
+
+      /* ---------- 管理面板 ---------- */
+
+      function loadOverview() {
+        overview.loading = true;
+        overview.error = '';
+        request('/api/admin/overview')
+          .then(function (data) {
+            overview.data = data;
+          })
+          .catch(function (err) {
+            overview.data = null;
+            if (!err.silent) {
+              overview.error = err.message;
+            }
+          })
+          .then(function () {
+            overview.loading = false;
+          });
+      }
+
+      function labelFor(key) {
+        for (var i = 0; i < settings.catalog.length; i += 1) {
+          if (settings.catalog[i].key === key) {
+            return settings.catalog[i].label || key;
+          }
+        }
+        return key;
+      }
+
+      function isSecretKey(key) {
+        for (var i = 0; i < settings.items.length; i += 1) {
+          if (settings.items[i].key === key) {
+            return settings.items[i].secret === true;
+          }
+        }
+        return false;
+      }
+
+      var NUMBER_KEYS = [
+        'smtp.port',
+        'auth.session_ttl_hours',
+        'auth.email_code_ttl_minutes',
+        'auth.email_code_max_attempts',
+        'auth.email_code_cooldown_seconds',
+        'security.ticket_retention_hours'
+      ];
+
+      function isNumberKey(key) {
+        return NUMBER_KEYS.indexOf(key) !== -1;
+      }
+
+      // 配置键包含点号，转成可用于 id 与选择器的形式。
+      function fieldId(key) {
+        return 'cfg-' + String(key).replace(/[^A-Za-z0-9_-]/g, '-');
+      }
+
+      function fillSettingsForm() {
+        var form = {};
+        var errors = {};
+        for (var i = 0; i < settings.catalog.length; i += 1) {
+          var key = settings.catalog[i].key;
+          var value = '';
+          for (var j = 0; j < settings.items.length; j += 1) {
+            if (settings.items[j].key === key) {
+              value = settings.items[j].value;
+              break;
+            }
+          }
+          if (isSecretKey(key)) {
+            form[key] = '';
+          } else if (key === 'smtp.mock_enabled') {
+            form[key] = value === 'true' ? 'true' : 'false';
+          } else {
+            form[key] = value === undefined || value === null ? '' : String(value);
+          }
+          errors[key] = '';
+        }
+        settings.form = form;
+        settings.fieldErrors = errors;
+      }
+
+      function loadSettings() {
+        settings.loading = true;
+        settings.error = '';
+        settings.savedMessage = '';
+        settings.errorMessage = '';
+
+        Promise.all([request('/api/admin/settings'), request('/api/admin/settings/catalog')])
+          .then(function (results) {
+            var listData = results[0] || {};
+            var catalogData = results[1] || {};
+            settings.items = listData.items || [];
+            settings.editableKeys = listData.editableKeys || [];
+            settings.catalog = catalogData.catalog || [];
+            fillSettingsForm();
+          })
+          .catch(function (err) {
+            settings.error = err.silent ? '' : err.message;
+          })
+          .then(function () {
+            settings.loading = false;
+          });
+      }
+
+      function resetSettings() {
+        fillSettingsForm();
+        settings.savedMessage = '';
+        settings.errorMessage = '';
+      }
+
+      function setBoolSetting(key, checked) {
+        settings.form[key] = checked ? 'true' : 'false';
+      }
+
+      function saveSettings() {
+        settings.savedMessage = '';
+        settings.errorMessage = '';
+        var fieldErrors = {};
+        var hasError = false;
+        var payload = {};
+        var count = 0;
+        var secretKeys = {};
+
+        for (var i = 0; i < settings.catalog.length; i += 1) {
+          var key = settings.catalog[i].key;
+          var value = settings.form[key];
+          if (isSecretKey(key)) {
+            secretKeys[key] = true;
+            if (value === undefined || value === null || String(value).trim() === '') {
+              continue;
+            }
+            payload[key] = String(value).trim();
+            count += 1;
+            continue;
+          }
+          if (value === undefined || value === null) {
+            value = '';
+          }
+          var text = String(value).trim();
+          if (isNumberKey(key)) {
+            if (text === '' || !/^-?\d+$/.test(text)) {
+              fieldErrors[key] = labelFor(key) + '需填写整数';
+              hasError = true;
+              continue;
+            }
+          }
+          if (key === 'smtp.mock_enabled') {
+            payload[key] = text === 'true' ? 'true' : 'false';
+          } else {
+            payload[key] = text;
+          }
+          count += 1;
+        }
+
+        settings.fieldErrors = fieldErrors;
+        if (hasError) {
+          return;
+        }
+        if (count === 0) {
+          settings.errorMessage = '请至少填写一项配置';
+          return;
+        }
+
+        settings.saving = true;
+        request('/api/admin/settings', { method: 'PUT', body: { items: payload } })
+          .then(function (data) {
+            var updated = data && data.updated ? data.updated : [];
+            if (data && data.items) {
+              settings.items = data.items;
+              fillSettingsForm();
+            }
+            settings.savedMessage = '已保存 ' + updated.length + ' 项，立即生效';
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              settings.errorMessage = err.message;
+            }
+          })
+          .then(function () {
+            settings.saving = false;
+          });
+      }
+
+      function sendTestMail() {
+        smtpTest.toError = '';
+        smtpTest.error = '';
+        smtpTest.result = null;
+
+        var to = smtpTest.to.trim();
+        if (!to) {
+          smtpTest.toError = '请输入收件人邮箱';
+          return;
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+          smtpTest.toError = '邮箱格式不正确';
+          return;
+        }
+
+        smtpTest.busy = true;
+        request('/api/admin/settings/smtp-test', { method: 'POST', body: { to: to } })
+          .then(function (data) {
+            smtpTest.result = data;
+          })
+          .catch(function (err) {
+            if (!err.silent) {
+              smtpTest.error = err.message;
+            }
+          })
+          .then(function () {
+            smtpTest.busy = false;
+          });
+      }
+
+      /* ---------- 派生状态 ---------- */
+
+      var hasToken = computed(function () {
+        return !!state.token;
+      });
+
+      var view = computed(function () {
+        if (state.booting) {
+          return 'boot';
+        }
+        if (!state.token) {
+          return 'login';
+        }
+        if (!state.profile) {
+          return state.profileError ? 'error' : 'boot';
+        }
+        return state.profile.pending ? 'pending' : 'center';
+      });
+
+      var pendingMode = computed(function () {
+        var profile = state.profile;
+        return !!(profile && profile.pending);
+      });
+
+      function isBoundUser() {
+        var profile = state.profile;
+        return !!(profile && !profile.pending);
+      }
+
+      var student = computed(function () {
+        var profile = state.profile;
+        return (profile && profile.student) || {};
+      });
+
+      var account = computed(function () {
+        var profile = state.profile;
+        return (profile && profile.account) || {};
+      });
+
+      var bindings = computed(function () {
+        var profile = state.profile;
+        return (profile && profile.bindings) || {};
+      });
+
+      var isAdmin = computed(function () {
+        return student.value.role === 'admin';
+      });
+
+      var headerIdentity = computed(function () {
+        if (!state.token) {
+          return '';
+        }
+        if (student.value.studentId) {
+          return '学号 ' + student.value.studentId;
+        }
+        if (pendingMode.value) {
+          return '当前账号尚未绑定学号';
+        }
+        return '';
+      });
+
+      var casdoorUserLine = computed(function () {
+        if (account.value.casdoorUser) {
+          return account.value.casdoorUser;
+        }
+        var profile = state.profile;
+        return (profile && profile.casdoorUser) || '';
+      });
+
+      var audits = computed(function () {
+        if (!overview.data || !overview.data.recentAudits) {
+          return [];
+        }
+        return overview.data.recentAudits;
+      });
+
+      var catalogGroups = computed(function () {
+        var groups = [];
+        var index = {};
+        for (var i = 0; i < settings.catalog.length; i += 1) {
+          var item = settings.catalog[i];
+          var name = item.group || '其他';
+          if (!index[name]) {
+            index[name] = { name: name, items: [] };
+            groups.push(index[name]);
+          }
+          index[name].items.push(item);
+        }
+        return groups;
+      });
+
+      onMounted(function () {
+        bootstrap();
+      });
+
+      return {
+        state: state,
+        login: login,
+        ticket: ticket,
+        email: email,
+        password: password,
+        overview: overview,
+        settings: settings,
+        smtpTest: smtpTest,
+        hasToken: hasToken,
+        view: view,
+        pendingMode: pendingMode,
+        student: student,
+        account: account,
+        bindings: bindings,
+        isAdmin: isAdmin,
+        headerIdentity: headerIdentity,
+        casdoorUserLine: casdoorUserLine,
+        audits: audits,
+        catalogGroups: catalogGroups,
+        profileError: computed(function () { return state.profileError; }),
+        profileLoading: computed(function () { return state.profileLoading; }),
+        notice: computed({
+          get: function () { return state.notice; },
+          set: function (value) { state.notice = value; }
+        }),
+        tab: computed({
+          get: function () { return state.tab; },
+          set: function (value) { state.tab = value; }
+        }),
+        emailCardOpen: computed({
+          get: function () { return state.emailCardOpen; },
+          set: function (value) { state.emailCardOpen = value; }
+        }),
+        campusLogin: campusLogin,
+        openAuthorize: openAuthorize,
+        fillCurrentUrl: fillCurrentUrl,
+        fillCurrentUrlIntoTicket: fillCurrentUrlIntoTicket,
+        submitTicket: submitTicket,
+        sendEmailCode: sendEmailCode,
+        confirmEmailCode: confirmEmailCode,
+        submitPassword: submitPassword,
+        openAccountCenter: openAccountCenter,
+        switchTab: switchTab,
+        loadOverview: loadOverview,
+        loadSettings: loadSettings,
+        saveSettings: saveSettings,
+        resetSettings: resetSettings,
+        setBoolSetting: setBoolSetting,
+        isSecretKey: isSecretKey,
+        isNumberKey: isNumberKey,
+        fieldId: fieldId,
+        sendTestMail: sendTestMail,
+        logout: logout,
+        loadProfile: loadProfile,
+        formatTime: formatTime,
+        formatDuration: formatDuration
+      };
+    }
+  }).mount('#app');
+})();
+</script>
+</body>
+</html>

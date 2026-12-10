@@ -22,10 +22,11 @@ import (
 	"github.com/njust-store/student-verifier/internal/mail"
 	"github.com/njust-store/student-verifier/internal/settings"
 	"github.com/njust-store/student-verifier/internal/store"
+	"github.com/njust-store/student-verifier/web"
 )
 
 // version 在构建时可通过 -ldflags "-X main.version=..." 覆盖。
-var version = "0.4.0"
+var version = "0.5.0"
 
 func main() {
 	if err := run(); err != nil {
@@ -97,6 +98,7 @@ func run() error {
 		Mailer:   sender,
 		CAS:      validator,
 		Version:  version,
+		Assets:   web.Files,
 	})
 
 	server := &http.Server{
