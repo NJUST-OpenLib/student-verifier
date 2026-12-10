@@ -37,3 +37,23 @@ type ExternalToken struct {
 type PasswordTokenProvider interface {
 	PasswordGrant(ctx context.Context, username, password string) (*ExternalToken, error)
 }
+
+// Account 是账号中心返回的账号身份快照。
+type Account struct {
+	Name        string
+	DisplayName string
+	Email       string
+	Tag         string
+	Properties  map[string]string
+}
+
+// OAuthProvider 用授权码换取账号中心账号，供微信与 QQ 登录使用。
+type OAuthProvider interface {
+	ExchangeCode(ctx context.Context, code string) (*Account, error)
+}
+
+// VerifiedMarker 把核验结果回写到账号中心账号。
+// 回写失败不影响本地绑定，由调用方决定是否提示。
+type VerifiedMarker interface {
+	MarkVerified(ctx context.Context, casdoorUser, studentID string) error
+}

@@ -97,6 +97,22 @@ var migrations = []struct {
 			`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)`,
 		},
 	},
+	{
+		version: 2,
+		name:    "账号中心账号唯一约束",
+		// student_id 已由主键保证唯一；本迁移补上 casdoor_user 方向的唯一性，
+		// 使同一个账号中心账号无法绑定多个学号（微信与 QQ 反复刷绑）。
+		// 部分索引跳过空串，未绑定账号的档案不参与唯一性判定。
+		stmts: []string{
+			`UPDATE student_profiles SET casdoor_user = ''
+			 WHERE casdoor_user <> ''
+			   AND rowid NOT IN (
+			     SELECT MIN(rowid) FROM student_profiles WHERE casdoor_user <> '' GROUP BY casdoor_user
+			   )`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_student_profiles_casdoor_user
+			   ON student_profiles(casdoor_user) WHERE casdoor_user <> ''`,
+		},
+	},
 }
 
 // Migrate 按版本号顺序执行建表语句，已执行的版本会跳过。

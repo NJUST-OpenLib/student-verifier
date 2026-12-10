@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/njust-store/student-verifier/internal/db"
 )
@@ -69,14 +71,19 @@ func (s *Store) UpsertProfile(ctx context.Context, studentID, casAccount, email,
 			studentID, casAccount, email, casdoorUser, now, now,
 		)
 	} else {
+		// 已绑定账号中心账号的档案保留原绑定，避免校园直登覆盖微信或 QQ 的绑定结果。
 		_, err = s.db.ExecContext(ctx,
 			`UPDATE student_profiles
-			 SET cas_account = ?, email = ?, casdoor_user = ?, last_login_at = ?, login_count = login_count + 1
+			 SET cas_account = ?, email = ?, last_login_at = ?, login_count = login_count + 1,
+			     casdoor_user = CASE WHEN casdoor_user = '' THEN ? ELSE casdoor_user END
 			 WHERE student_id = ?`,
-			casAccount, email, casdoorUser, now, studentID,
+			casAccount, email, now, casdoorUser, studentID,
 		)
 	}
 	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, false, ErrCasdoorUserBound
+		}
 		return nil, false, fmt.Errorf("写入学生档案失败: %w", err)
 	}
 
@@ -106,6 +113,111 @@ func (s *Store) GetProfile(ctx context.Context, studentID string) (*Profile, err
 	}
 	profile.EmailVerified = verified == 1
 	return &profile, nil
+}
+
+// BindingInput 描述一次账号中心账号与学号的绑定请求。
+type BindingInput struct {
+	StudentID     string
+	CasdoorUser   string
+	CASAccount    string
+	Email         string
+	EmailVerified bool
+}
+
+// FindProfileByCasdoorUser 按账号中心账号名查找档案。
+// 该账号尚未绑定学号时返回 ErrProfileNotFound。
+func (s *Store) FindProfileByCasdoorUser(ctx context.Context, casdoorUser string) (*Profile, error) {
+	if strings.TrimSpace(casdoorUser) == "" {
+		return nil, ErrProfileNotFound
+	}
+
+	var studentID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT student_id FROM student_profiles WHERE casdoor_user = ?`, casdoorUser,
+	).Scan(&studentID)
+	if err != nil {
+		if isNoRows(err) {
+			return nil, ErrProfileNotFound
+		}
+		return nil, fmt.Errorf("查询账号绑定失败: %w", err)
+	}
+	return s.GetProfile(ctx, studentID)
+}
+
+// BindStudentIdentity 把账号中心账号绑定到指定学号，档案不存在时创建。
+// 账号已被其他学号占用时返回 ErrCasdoorUserBound，该判断同时由唯一索引兜底。
+func (s *Store) BindStudentIdentity(ctx context.Context, in BindingInput) (*Profile, bool, error) {
+	studentID := strings.TrimSpace(in.StudentID)
+	casdoorUser := strings.TrimSpace(in.CasdoorUser)
+	if studentID == "" || casdoorUser == "" {
+		return nil, false, errors.New("学号与账号中心账号均不能为空")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var owner string
+	switch err := tx.QueryRowContext(ctx,
+		`SELECT student_id FROM student_profiles WHERE casdoor_user = ? AND student_id <> ?`,
+		casdoorUser, studentID,
+	).Scan(&owner); {
+	case err == nil:
+		return nil, false, ErrCasdoorUserBound
+	case !isNoRows(err):
+		return nil, false, fmt.Errorf("检查账号占用失败: %w", err)
+	}
+
+	var existing int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM student_profiles WHERE student_id = ?`, studentID,
+	).Scan(&existing); err != nil {
+		return nil, false, fmt.Errorf("检查学号档案失败: %w", err)
+	}
+	created := existing == 0
+
+	verified := 0
+	if in.EmailVerified {
+		verified = 1
+	}
+	now := db.NowText()
+
+	if created {
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO student_profiles
+				(student_id, cas_account, email, casdoor_user, email_verified, first_login_at, last_login_at, login_count)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+			studentID, in.CASAccount, in.Email, casdoorUser, verified, now, now,
+		)
+	} else {
+		_, err = tx.ExecContext(ctx,
+			`UPDATE student_profiles
+			 SET casdoor_user = ?, last_login_at = ?, login_count = login_count + 1,
+			     cas_account = CASE WHEN ? = '' THEN cas_account ELSE ? END,
+			     email = CASE WHEN ? = '' THEN email ELSE ? END,
+			     email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END
+			 WHERE student_id = ?`,
+			casdoorUser, now, in.CASAccount, in.CASAccount, in.Email, in.Email, verified, studentID,
+		)
+	}
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, false, ErrCasdoorUserBound
+		}
+		return nil, false, fmt.Errorf("写入账号绑定失败: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, false, fmt.Errorf("提交账号绑定失败: %w", err)
+	}
+
+	profile, err := s.GetProfile(ctx, studentID)
+	if err != nil {
+		return nil, false, err
+	}
+	return profile, created, nil
 }
 
 // MarkEmailVerified 标记档案中的教育邮箱已通过验证。

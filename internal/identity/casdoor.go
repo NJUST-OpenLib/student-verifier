@@ -118,6 +118,77 @@ func (p *CasdoorProvider) PasswordGrant(ctx context.Context, username, password 
 	}, nil
 }
 
+// ExchangeCode 用 OAuth2 授权码换取账号中心账号。
+// 先换取访问令牌，再以该令牌调用 get-account 取得账号名，避免依赖证书解析 JWT。
+func (p *CasdoorProvider) ExchangeCode(ctx context.Context, code string) (*Account, error) {
+	if strings.TrimSpace(code) == "" {
+		return nil, errors.New("授权码不能为空")
+	}
+
+	token, err := p.client.WithContext(ctx).GetOAuthToken(code, "")
+	if err != nil {
+		return nil, fmt.Errorf("用授权码换取令牌失败: %w", err)
+	}
+	if token == nil || token.AccessToken == "" {
+		return nil, errors.New("用授权码换取令牌失败: 响应缺少 access_token")
+	}
+
+	user, err := p.client.WithContext(ctx).WithAccessToken(token.AccessToken).GetAccount()
+	if err != nil {
+		return nil, fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return nil, errors.New("读取账号中心账号失败: 响应缺少账号名")
+	}
+
+	return &Account{
+		Name:        user.Name,
+		DisplayName: user.DisplayName,
+		Email:       user.Email,
+		Tag:         user.Tag,
+		Properties:  user.Properties,
+	}, nil
+}
+
+// MarkVerified 把核验标签与学号属性回写到账号中心账号。
+func (p *CasdoorProvider) MarkVerified(ctx context.Context, casdoorUser, studentID string) error {
+	if strings.TrimSpace(casdoorUser) == "" || strings.TrimSpace(studentID) == "" {
+		return errors.New("回写核验状态缺少账号或学号")
+	}
+
+	client := p.client.WithContext(ctx)
+	user, err := client.GetUser(casdoorUser)
+	if err != nil {
+		return fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return errors.New("读取账号中心账号失败: 账号不存在")
+	}
+
+	user.Tag = VerifiedTag
+	user.IsVerified = true
+	if user.Properties == nil {
+		user.Properties = make(map[string]string, 2)
+	}
+	user.Properties["student_id"] = studentID
+	user.Properties["verified_by"] = "student_verifier"
+
+	ok, err := client.UpdateUser(user)
+	if err != nil {
+		return fmt.Errorf("回写账号中心账号失败: %w", err)
+	}
+	if !ok {
+		return errors.New("回写账号中心账号失败: 上游未返回成功状态")
+	}
+	if p.logger != nil {
+		p.logger.Info("已回写核验状态",
+			slog.String("casdoor_user", casdoorUser),
+			slog.String("student_id", studentID),
+		)
+	}
+	return nil
+}
+
 // SetPassword 免旧密码设置站内密码，调用方需持有应用级凭证。
 func (p *CasdoorProvider) SetPassword(ctx context.Context, studentID, newPassword string) error {
 	if studentID == "" {

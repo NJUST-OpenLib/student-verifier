@@ -14,13 +14,25 @@ import (
 const (
 	RoleStudent = "student"
 	RoleAdmin   = "admin"
+	// RolePending 表示已通过账号中心登录但尚未绑定学号，只能访问补认证接口。
+	RolePending = "pending"
 )
 
 // Claims 是本服务签发的会话声明。
 type Claims struct {
 	StudentID string `json:"sid"`
 	Role      string `json:"role"`
+	// CasdoorUser 是账号中心账号名，仅补认证流程与账号回写需要。
+	CasdoorUser string `json:"cau,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// Session 描述一次登录态。
+// StudentID 为空的会话必然是 RolePending，凭 CasdoorUser 识别身份。
+type Session struct {
+	StudentID   string
+	CasdoorUser string
+	Role        string
 }
 
 // Issuer 负责签发与校验会话令牌。
@@ -42,7 +54,23 @@ func NewIssuer(secret, issuer string) (*Issuer, error) {
 
 // Issue 签发访问令牌，返回令牌文本与过期时间。
 func (i *Issuer) Issue(studentID, role string, ttl time.Duration) (string, time.Time, error) {
-	if studentID == "" {
+	return i.IssueSession(Session{StudentID: studentID, Role: role}, ttl)
+}
+
+// IssueSession 按会话描述签发令牌。
+func (i *Issuer) IssueSession(session Session, ttl time.Duration) (string, time.Time, error) {
+	role := session.Role
+	if role == "" {
+		role = RoleStudent
+	}
+	if role != RoleStudent && role != RoleAdmin && role != RolePending {
+		return "", time.Time{}, errors.New("角色取值非法")
+	}
+	if role == RolePending {
+		if session.CasdoorUser == "" {
+			return "", time.Time{}, errors.New("待补认证会话缺少账号中心账号")
+		}
+	} else if session.StudentID == "" {
 		return "", time.Time{}, errors.New("学号不能为空")
 	}
 	if ttl <= 0 {
@@ -56,12 +84,18 @@ func (i *Issuer) Issue(studentID, role string, ttl time.Duration) (string, time.
 		return "", time.Time{}, err
 	}
 
+	subject := session.StudentID
+	if subject == "" {
+		subject = session.CasdoorUser
+	}
+
 	claims := Claims{
-		StudentID: studentID,
-		Role:      role,
+		StudentID:   session.StudentID,
+		Role:        role,
+		CasdoorUser: session.CasdoorUser,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    i.issuer,
-			Subject:   studentID,
+			Subject:   subject,
 			ID:        tokenID,
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now.Add(-30 * time.Second)),
@@ -102,8 +136,17 @@ func (i *Issuer) Parse(raw string) (*Claims, error) {
 	if !token.Valid {
 		return nil, errors.New("令牌无效")
 	}
-	if claims.StudentID == "" {
-		return nil, errors.New("令牌缺少学号声明")
+	switch claims.Role {
+	case RoleStudent, RoleAdmin:
+		if claims.StudentID == "" {
+			return nil, errors.New("令牌缺少学号声明")
+		}
+	case RolePending:
+		if claims.CasdoorUser == "" {
+			return nil, errors.New("令牌缺少账号中心账号声明")
+		}
+	default:
+		return nil, errors.New("令牌角色取值非法")
 	}
 	return claims, nil
 }

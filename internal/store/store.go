@@ -16,10 +16,11 @@ const (
 
 // 领域错误。
 var (
-	ErrTicketReused    = errors.New("票据已被使用")
-	ErrProfileNotFound = errors.New("学生档案不存在")
-	ErrCodeNotFound    = errors.New("验证码不存在或已失效")
-	ErrCodeConsumed    = errors.New("验证码已使用")
+	ErrTicketReused     = errors.New("票据已被使用")
+	ErrProfileNotFound  = errors.New("学生档案不存在")
+	ErrCodeNotFound     = errors.New("验证码不存在或已失效")
+	ErrCodeConsumed     = errors.New("验证码已使用")
+	ErrCasdoorUserBound = errors.New("该账号中心账号已绑定其他学号")
 )
 
 // Store 封装全部数据访问逻辑。
