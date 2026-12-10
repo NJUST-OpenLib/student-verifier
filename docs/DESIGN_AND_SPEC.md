@@ -595,7 +595,7 @@ PRAGMA foreign_keys = ON;
 1. **静默建号**：`EnsureStudent` 先调用 `GetUser` 判断账号是否存在。不存在时生成 24 字节随机密码（以十六进制表示），调用 `AddUser` 写入 `Owner`、`Name`（学号）、`DisplayName`、`Email`、`EmailVerified`、`IsVerified`、`Tag`、`Password`，并在 `Properties` 写入 `student_id` 与 `verified_by`。返回「是否新建」与本次随机密码。
 2. **免旧密码设密**：`SetPassword` 调用 SDK 的 `SetPassword(org, name, "", newPassword)`，空旧密码由应用级凭证授权。
 3. **可选换票**：`PasswordGrant` 调用 `GetOAuthTokenByPassword`，由调用方在首次建号时触发，失败只记日志。
-4. **OAuth 换取身份**：`ExchangeCode` 先调用 `GetOAuthToken(code, "")` 取得访问令牌，再用 `WithAccessToken(...).GetAccount()` 读取账号。此路径不依赖 `CASDOOR_CERTIFICATE` 解析 JWT，证书为空也可工作。
+4. **OAuth 换取身份**：`ExchangeCode` 先调用 `GetOAuthToken(code, "")` 取得访问令牌，再用 `ParseJwtToken` 以 `CASDOOR_CERTIFICATE` 在本地验签并解析，从令牌中取得账号名。不调用任何以“当前登录用户”为前提的管理接口，因此不受 Casdoor 逐请求授权策略影响。取得账号名后再调用一次 `GetUser` 补全头像与属性，该步骤失败只告警并回退到令牌内的字段，不阻断登录。`CASDOOR_CERTIFICATE` 为必填项，启动时校验其可解析。
 5. **属性回写**：`MarkVerified` 先 `GetUser` 取回完整账号，仅增量修改 `Tag = verified_student`、`IsVerified = true`、`Properties["student_id"]`、`Properties["verified_by"]`，再 `UpdateUser` 回写。不构造不完整对象，避免清空未触及的字段。
 
 ### 6.2 CAS 票据验签与防重放
@@ -680,7 +680,7 @@ PRAGMA foreign_keys = ON;
 | `CASDOOR_CLIENT_SECRET` | 是 | 应用客户端密钥 |
 | `CASDOOR_ORGANIZATION_NAME` | 是 | 组织名 |
 | `CASDOOR_APPLICATION_NAME` | 是 | 应用名 |
-| `CASDOOR_CERTIFICATE` | 否 | 账号中心证书 PEM，仅在需要本地校验 JWT 时使用 |
+| `CASDOOR_CERTIFICATE` | 是 | 账号中心证书 PEM，用于本地校验访问令牌签名，启动时校验可解析 |
 
 运行期初始值（首次启动写入 `system_settings`，之后由后台维护）：`CAS_BASE_URL`、`ALLOWED_CAS_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`。
 

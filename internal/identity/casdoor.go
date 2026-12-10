@@ -119,7 +119,10 @@ func (p *CasdoorProvider) PasswordGrant(ctx context.Context, username, password 
 }
 
 // ExchangeCode 用 OAuth2 授权码换取账号中心账号。
-// 先换取访问令牌，再以该令牌调用 get-account 取得账号名，避免依赖证书解析 JWT。
+//
+// 授权码换回的 access_token 是账号中心签发的 JWT，本服务用内置证书在本地验签并解析，
+// 直接取得账号名，不调用任何以“当前登录用户”为前提的管理接口。该接口在启用了
+// Casbin 逐请求授权的部署中会拒绝应用凭证，而本地验签只依赖证书，不受授权策略影响。
 func (p *CasdoorProvider) ExchangeCode(ctx context.Context, code string) (*Account, error) {
 	if strings.TrimSpace(code) == "" {
 		return nil, errors.New("授权码不能为空")
@@ -133,22 +136,45 @@ func (p *CasdoorProvider) ExchangeCode(ctx context.Context, code string) (*Accou
 		return nil, errors.New("用授权码换取令牌失败: 响应缺少 access_token")
 	}
 
-	user, err := p.client.WithContext(ctx).WithAccessToken(token.AccessToken).GetAccount()
+	claims, err := p.client.ParseJwtToken(token.AccessToken)
 	if err != nil {
-		return nil, fmt.Errorf("读取账号中心账号失败: %w", err)
+		return nil, fmt.Errorf("校验账号中心令牌失败: %w", err)
 	}
-	if user == nil || user.Name == "" {
-		return nil, errors.New("读取账号中心账号失败: 响应缺少账号名")
+	if claims.Name == "" {
+		return nil, errors.New("校验账号中心令牌失败: 令牌缺少账号名")
 	}
 
-	return &Account{
-		Name:        user.Name,
-		DisplayName: user.DisplayName,
-		AvatarURL:   user.Avatar,
-		Email:       user.Email,
-		Tag:         user.Tag,
-		Properties:  user.Properties,
-	}, nil
+	account := &Account{
+		Name:        claims.Name,
+		DisplayName: claims.DisplayName,
+		AvatarURL:   claims.Avatar,
+		Email:       claims.Email,
+		Tag:         claims.Tag,
+		Properties:  claims.Properties,
+	}
+
+	// 令牌内只包含部分字段，再用管理接口补全头像与属性。
+	// 补全失败不影响登录：账号名已经由验签通过的令牌确认。
+	user, err := p.client.WithContext(ctx).GetUser(claims.Name)
+	if err != nil {
+		if p.logger != nil {
+			p.logger.Warn("读取账号资料失败，改用令牌内的基础信息",
+				slog.String("casdoor_user", claims.Name),
+				slog.String("error", err.Error()),
+			)
+		}
+		return account, nil
+	}
+	if user == nil || user.Name == "" {
+		return account, nil
+	}
+
+	account.DisplayName = user.DisplayName
+	account.AvatarURL = user.Avatar
+	account.Email = user.Email
+	account.Tag = user.Tag
+	account.Properties = user.Properties
+	return account, nil
 }
 
 // Profile 读取账号资料快照，用于用户中心展示昵称与头像。

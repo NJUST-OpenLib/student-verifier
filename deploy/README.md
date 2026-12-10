@@ -137,9 +137,9 @@ CGO_ENABLED=0 go build -trimpath \
 | `CASDOOR_ENDPOINT` | `https://auth2.njust.store` | 账号中心地址，含协议，不带结尾斜杠 |
 | `CASDOOR_CLIENT_ID` | `407ce655435bcc16e61f` | 账号中心应用的客户端标识 |
 | `CASDOOR_CLIENT_SECRET` | `请填写客户端密钥` | 账号中心应用的客户端密钥 |
-| `CASDOOR_ORGANIZATION_NAME` | `built-in` | 账号中心组织名，需与账号中心基础设置中的组织名一致 |
-| `CASDOOR_APPLICATION_NAME` | `student-verifier` | 账号中心应用名，需与账号中心中创建的应用名一致 |
-| `CASDOOR_CERTIFICATE` | `"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"` | 账号中心证书 PEM，用于校验 JWT 签名。填写时换行需写成 `\n`，整个值用双引号包裹，不要写成多行 |
+| `CASDOOR_ORGANIZATION_NAME` | `njust-group` | 该 clientId 对应应用所属的组织名。必须与账号中心里的实际值一致，填错会让所有 OpenAPI 调用落到其他组织并被授权层拒绝 |
+| `CASDOOR_APPLICATION_NAME` | `application_bf6a0n` | 该 clientId 对应的应用名。注意 Casdoor 可能把应用自动命名为 `application_` 加随机后缀，不要凭印象填写 |
+| `CASDOOR_CERTIFICATE` | `"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"` | 账号中心证书 PEM，必填，用于本地校验访问令牌签名。填写时换行需写成 `\n`，整个值用双引号包裹，不要写成多行。可从账号中心证书页面或 `{CASDOOR_ENDPOINT}/.well-known/jwks` 获取 |
 
 环境文件示例：
 
@@ -154,8 +154,8 @@ ADMIN_STUDENT_IDS=2026000001
 CASDOOR_ENDPOINT=https://auth2.njust.store
 CASDOOR_CLIENT_ID=407ce655435bcc16e61f
 CASDOOR_CLIENT_SECRET=替换为客户端密钥
-CASDOOR_ORGANIZATION_NAME=built-in
-CASDOOR_APPLICATION_NAME=student-verifier
+CASDOOR_ORGANIZATION_NAME=替换为该应用所属组织名
+CASDOOR_APPLICATION_NAME=替换为该 clientId 对应的应用名
 CASDOOR_CERTIFICATE="-----BEGIN CERTIFICATE-----\n替换为证书内容\n-----END CERTIFICATE-----"
 ```
 

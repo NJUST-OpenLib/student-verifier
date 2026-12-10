@@ -2,7 +2,9 @@ package config
 
 import (
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
@@ -82,8 +84,8 @@ func Load() (*Config, error) {
 			Endpoint:     strings.TrimRight(env("CASDOOR_ENDPOINT", ""), "/"),
 			ClientID:     env("CASDOOR_CLIENT_ID", ""),
 			ClientSecret: env("CASDOOR_CLIENT_SECRET", ""),
-			Organization: env("CASDOOR_ORGANIZATION_NAME", "built-in"),
-			Application:  env("CASDOOR_APPLICATION_NAME", "student-verifier"),
+			Organization: env("CASDOOR_ORGANIZATION_NAME", ""),
+			Application:  env("CASDOOR_APPLICATION_NAME", ""),
 			Certificate:  normalizePEM(env("CASDOOR_CERTIFICATE", "")),
 		},
 		Seed: SettingsSeed{
@@ -138,6 +140,9 @@ func (c *Config) validate() error {
 	}
 	if c.Casdoor.Organization == "" || c.Casdoor.Application == "" {
 		return errors.New("CASDOOR_ORGANIZATION_NAME 与 CASDOOR_APPLICATION_NAME 不能为空")
+	}
+	if err := requireCertificate("CASDOOR_CERTIFICATE", c.Casdoor.Certificate); err != nil {
+		return err
 	}
 	if err := requireAbsoluteHTTPURL("CAS_BASE_URL", c.Seed.CASBaseURL); err != nil {
 		return err
@@ -207,6 +212,37 @@ func splitList(raw string) []string {
 		result = append(result, trimmed)
 	}
 	return result
+}
+
+// requireCertificate 校验证书字段可被解析为 PEM 证书或公钥。
+// 账号中心登录依赖它在本地校验访问令牌签名，格式错误会让回调必然失败，
+// 因此在启动阶段直接拒绝，不留到用户登录时才暴露。
+func requireCertificate(name, raw string) error {
+	if raw == "" {
+		return fmt.Errorf("%s 不能为空：账号中心登录依赖它校验访问令牌签名", name)
+	}
+
+	block, _ := pem.Decode([]byte(raw))
+	if block == nil {
+		return fmt.Errorf("%s 不是有效的 PEM 内容", name)
+	}
+
+	switch {
+	case block.Type == "CERTIFICATE":
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("%s 证书解析失败: %w", name, err)
+		}
+	case strings.Contains(block.Type, "PUBLIC KEY"):
+		if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
+			if _, rsaErr := x509.ParsePKCS1PublicKey(block.Bytes); rsaErr != nil {
+				return fmt.Errorf("%s 公钥解析失败: %w", name, err)
+			}
+		}
+	default:
+		return fmt.Errorf("%s 的 PEM 类型为 %q，需要证书或公钥", name, block.Type)
+	}
+
+	return nil
 }
 
 func normalizePEM(raw string) string {

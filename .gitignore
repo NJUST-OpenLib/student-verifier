@@ -21,3 +21,4 @@ Thumbs.db
 # 联调脚本与前端冒烟测试的临时工作目录
 .itest-work/
 .uitest-work/
+.verify/
