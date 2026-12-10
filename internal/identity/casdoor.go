@@ -144,10 +144,106 @@ func (p *CasdoorProvider) ExchangeCode(ctx context.Context, code string) (*Accou
 	return &Account{
 		Name:        user.Name,
 		DisplayName: user.DisplayName,
+		AvatarURL:   user.Avatar,
 		Email:       user.Email,
 		Tag:         user.Tag,
 		Properties:  user.Properties,
 	}, nil
+}
+
+// Profile 读取账号资料快照，用于用户中心展示昵称与头像。
+func (p *CasdoorProvider) Profile(ctx context.Context, casdoorUser string) (*Account, error) {
+	if strings.TrimSpace(casdoorUser) == "" {
+		return nil, errors.New("读取账号资料缺少账号")
+	}
+
+	user, err := p.client.WithContext(ctx).GetUser(casdoorUser)
+	if err != nil {
+		return nil, fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return nil, errors.New("读取账号中心账号失败: 账号不存在")
+	}
+
+	return &Account{
+		Name:        user.Name,
+		DisplayName: user.DisplayName,
+		AvatarURL:   user.Avatar,
+		Email:       user.Email,
+		Tag:         user.Tag,
+		Properties:  user.Properties,
+	}, nil
+}
+
+// UpdateDisplayName 修改昵称并写回账号中心。
+// 昵称以账号中心为唯一数据源，本服务不保存副本。
+func (p *CasdoorProvider) UpdateDisplayName(ctx context.Context, casdoorUser, displayName string) error {
+	if strings.TrimSpace(casdoorUser) == "" {
+		return errors.New("修改昵称缺少账号")
+	}
+	displayName = strings.TrimSpace(displayName)
+	if displayName == "" {
+		return errors.New("昵称不能为空")
+	}
+
+	client := p.client.WithContext(ctx)
+	user, err := client.GetUser(casdoorUser)
+	if err != nil {
+		return fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return errors.New("读取账号中心账号失败: 账号不存在")
+	}
+
+	user.DisplayName = displayName
+	ok, err := client.UpdateUser(user)
+	if err != nil {
+		return fmt.Errorf("写回昵称失败: %w", err)
+	}
+	if !ok {
+		return errors.New("写回昵称失败: 上游未返回成功状态")
+	}
+	if p.logger != nil {
+		p.logger.Info("已更新账号昵称", slog.String("casdoor_user", casdoorUser))
+	}
+	return nil
+}
+
+// MarkCustomPassword 标记学生已自行设置过密码。
+// 首次静默建号写入的是随机密码，该标记让下游应用知道可以走密码登录。
+func (p *CasdoorProvider) MarkCustomPassword(ctx context.Context, casdoorUser string) error {
+	if strings.TrimSpace(casdoorUser) == "" {
+		return errors.New("标记密码状态缺少账号")
+	}
+
+	client := p.client.WithContext(ctx)
+	user, err := client.GetUser(casdoorUser)
+	if err != nil {
+		return fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return errors.New("读取账号中心账号失败: 账号不存在")
+	}
+
+	if user.Properties == nil {
+		user.Properties = make(map[string]string, 2)
+	}
+	if user.Properties["has_custom_password"] == "true" {
+		return nil
+	}
+	user.Properties["has_custom_password"] = "true"
+
+	ok, err := client.UpdateUser(user)
+	if err != nil {
+		return fmt.Errorf("写回密码状态失败: %w", err)
+	}
+	if !ok {
+		return errors.New("写回密码状态失败: 上游未返回成功状态")
+	}
+	if p.logger != nil {
+		p.logger.Info("已标记自定义密码", slog.String("casdoor_user", casdoorUser))
+	}
+	return nil
 }
 
 // MarkVerified 把核验标签与学号属性回写到账号中心账号。

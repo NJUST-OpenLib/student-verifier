@@ -80,6 +80,8 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 
 	user := api.Group("/user", handlers.authRequired())
 	user.GET("/profile", handlers.profile)
+	user.POST("/nickname", handlers.updateNickname)
+	user.GET("/login-history", handlers.loginHistory)
 	user.POST("/set-password", handlers.studentRequired(), handlers.setPassword)
 
 	verify := api.Group("/verify", handlers.authRequired())

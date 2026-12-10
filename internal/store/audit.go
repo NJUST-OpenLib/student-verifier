@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/njust-store/student-verifier/internal/db"
 )
@@ -64,4 +65,48 @@ func (s *Store) CountAuditSince(ctx context.Context, since string) (int, error) 
 		return 0, fmt.Errorf("统计审计事件失败: %w", err)
 	}
 	return count, nil
+}
+
+// loginEvents 是代表一次登录成功的事件名，用于学生自查登录记录。
+var loginEvents = []string{"campus_login", "cas_ticket_bound", "oauth_login", "oauth_login_pending"}
+
+// LoginHistoryByStudent 返回指定学号最近的登录类事件，按时间倒序。
+func (s *Store) LoginHistoryByStudent(ctx context.Context, studentID string, limit int) ([]AuditEntry, error) {
+	if studentID == "" {
+		return []AuditEntry{}, nil
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(loginEvents)), ",")
+	args := make([]any, 0, len(loginEvents)+2)
+	args = append(args, studentID)
+	for _, event := range loginEvents {
+		args = append(args, event)
+	}
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, event, student_id, client_ip, detail, created_at
+		 FROM audit_logs
+		 WHERE student_id = ? AND event IN (`+placeholders+`)
+		 ORDER BY id DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询登录记录失败: %w", err)
+	}
+	defer rows.Close()
+
+	entries := make([]AuditEntry, 0, limit)
+	for rows.Next() {
+		var entry AuditEntry
+		if err := rows.Scan(&entry.ID, &entry.Event, &entry.StudentID, &entry.ClientIP, &entry.Detail, &entry.CreatedAt); err != nil {
+			return nil, fmt.Errorf("读取登录记录失败: %w", err)
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历登录记录失败: %w", err)
+	}
+	return entries, nil
 }

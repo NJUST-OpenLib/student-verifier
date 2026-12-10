@@ -241,10 +241,7 @@ func (h *Handlers) profile(c *gin.Context) {
 			"pending":     true,
 			"student":     nil,
 			"casdoorUser": casdoorUser,
-			"account": map[string]string{
-				"centerUrl":   h.accountCenterURL(),
-				"casdoorUser": casdoorUser,
-			},
+			"account":     h.accountView(c, casdoorUser),
 			"bindings": map[string]bool{
 				"casBound":   false,
 				"emailBound": false,
@@ -262,19 +259,42 @@ func (h *Handlers) profile(c *gin.Context) {
 		h.internalError(c, "读取学生档案失败", err)
 		return
 	}
+
+	account := h.casdoorAccount(c)
+	if account == "" {
+		account = record.CasdoorUser
+	}
 	respondOK(c, map[string]any{
 		"pending":     false,
 		"student":     h.studentView(record, h.roleOf(studentID)),
 		"casdoorUser": record.CasdoorUser,
-		"account": map[string]string{
-			"centerUrl":   h.accountCenterURL(),
-			"casdoorUser": record.CasdoorUser,
-		},
+		"account":     h.accountView(c, account),
 		"bindings": map[string]bool{
 			"casBound":   record.CASAccount != "",
 			"emailBound": record.EmailVerified,
 		},
 	})
+}
+
+// accountView 汇总账号中心的展示资料，账号中心不可用时降级为仅含外链信息。
+func (h *Handlers) accountView(c *gin.Context, casdoorUser string) map[string]any {
+	view := map[string]any{
+		"centerUrl":         h.accountCenterURL(),
+		"casdoorUser":       casdoorUser,
+		"nickname":          "",
+		"avatarUrl":         "",
+		"hasCustomPassword": false,
+	}
+
+	snapshot := h.accountSnapshot(c, casdoorUser)
+	if snapshot == nil {
+		return view
+	}
+
+	view["nickname"] = snapshot.DisplayName
+	view["avatarUrl"] = snapshot.AvatarURL
+	view["hasCustomPassword"] = snapshot.HasCustomPassword()
+	return view
 }
 
 type setPasswordRequest struct {
@@ -283,9 +303,15 @@ type setPasswordRequest struct {
 }
 
 // setPassword 免旧密码为学生账号设置站内密码。
+// 目标账号取当前会话的账号中心账号，校园直登建号的账号名即学号，两者一致。
 func (h *Handlers) setPassword(c *gin.Context) {
 	ctx := c.Request.Context()
 	studentID := c.GetString(contextStudentID)
+	target := h.casdoorAccount(c)
+	if target == "" {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, "当前会话缺少账号中心标识")
+		return
+	}
 
 	if allowed, _ := h.hit("pwd:"+studentID, maxPasswordPer10Min, 10*time.Minute); !allowed {
 		respondError(c, http.StatusTooManyRequests, codeRateLimited, "操作过于频繁，请稍后再试")
@@ -306,8 +332,9 @@ func (h *Handlers) setPassword(c *gin.Context) {
 		return
 	}
 
-	if err := h.identity.SetPassword(ctx, studentID, req.Password); err != nil {
+	if err := h.identity.SetPassword(ctx, target, req.Password); err != nil {
 		h.log.Error("设置密码失败",
+			"casdoor_user", target,
 			"student_id", studentID,
 			"error", err.Error(),
 			"request_id", c.GetString(contextRequestID),
@@ -315,6 +342,19 @@ func (h *Handlers) setPassword(c *gin.Context) {
 		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "账号中心暂时不可用，请稍后重试")
 		return
 	}
+
+	// 密码写入成功后标记状态。标记失败不影响本次设密结果，
+	// 只是下游应用暂时无法据此判断密码可用性，因此只记录告警。
+	if editor, ok := h.identity.(identity.ProfileEditor); ok {
+		if markErr := editor.MarkCustomPassword(ctx, target); markErr != nil {
+			h.log.Warn("标记自定义密码状态失败",
+				"casdoor_user", target,
+				"error", markErr.Error(),
+				"request_id", c.GetString(contextRequestID),
+			)
+		}
+	}
+	h.dropAccountCache(target)
 
 	h.writeAudit(ctx, "password_set", studentID, clientIP(c), "")
 	respondOK(c, map[string]any{

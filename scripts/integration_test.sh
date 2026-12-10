@@ -461,9 +461,43 @@ check "密码等于学号返回 400" "400" POST "/api/user/set-password" \
 check "写入账号中心密码" "0" GET "/healthz" "" "" "会写账号中心数据，按只读约束跳过"
 echo
 
-# ---------------------------------------------------------------- H 数据与日志
+# ---------------------------------------------------------------- H 账号资料
 
-echo "== H 数据落库与日志脱敏 =="
+echo "== H 账号资料与登录记录 =="
+check "昵称接口无令牌返回 401" "401" POST "/api/user/nickname" '{"nickname":"张同学"}'
+check "昵称空值返回 400" "400" POST "/api/user/nickname" '{"nickname":"   "}' "$STUDENT_TOKEN"
+check "昵称超长返回 400" "400" POST "/api/user/nickname" \
+  "$(printf '{"nickname":"%s"}' "$(printf 'a%.0s' {1..33})")" "$STUDENT_TOKEN"
+check "昵称含控制字符返回 400" "400" POST "/api/user/nickname" \
+  '{"nickname":"张\u0001同学"}' "$STUDENT_TOKEN"
+check "昵称写回账号中心" "0" GET "/healthz" "" "" "会写账号中心数据，按只读约束跳过"
+check "登录记录无令牌返回 401" "401" GET "/api/user/login-history"
+check "登录记录返回 200" "200" GET "/api/user/login-history" "" "$STUDENT_TOKEN"
+ITEMS=$(json_field "data/items")
+case "$ITEMS" in
+  \[*\])
+    printf 'PASS  %-52s %s\n' "登录记录返回数组" "$ITEMS"
+    PASS=$((PASS + 1))
+    ;;
+  *)
+    printf 'FAIL  %-52s %s\n' "登录记录返回数组" "${ITEMS:-缺失}"
+    FAIL=$((FAIL + 1))
+    ;;
+esac
+check "档案返回账号资料外链" "200" GET "/api/user/profile" "" "$PENDING_TOKEN"
+CENTER_URL=$(json_field "data/account/centerUrl")
+if [ -n "$CENTER_URL" ]; then
+  printf 'PASS  %-52s %s\n' "档案含账号中心外链" "$CENTER_URL"
+  PASS=$((PASS + 1))
+else
+  printf 'FAIL  %-52s %s\n' "档案含账号中心外链" "缺失"
+  FAIL=$((FAIL + 1))
+fi
+echo
+
+# ---------------------------------------------------------------- I 数据与日志
+
+echo "== I 数据落库与日志脱敏 =="
 if [ -n "$PYTHON" ]; then
   SUMMARY=$("$PYTHON" - "$DB" <<'PY'
 import sqlite3, sys

@@ -30,22 +30,27 @@ import (
 const testAdminID = "2026000001"
 
 type fakeIdentity struct {
-	mu          sync.Mutex
-	users       map[string]identity.Student
-	passwords   map[string]string
-	marked      map[string]string
-	accounts    map[string]string
-	fail        bool
-	tokenErr    error
-	issuedToken *identity.ExternalToken
+	mu           sync.Mutex
+	users        map[string]identity.Student
+	passwords    map[string]string
+	marked       map[string]string
+	accounts     map[string]string
+	displayNames map[string]string
+	customPwd    map[string]bool
+	profileErr   error
+	fail         bool
+	tokenErr     error
+	issuedToken  *identity.ExternalToken
 }
 
 func newFakeIdentity() *fakeIdentity {
 	return &fakeIdentity{
-		users:     make(map[string]identity.Student),
-		passwords: make(map[string]string),
-		marked:    make(map[string]string),
-		accounts:  make(map[string]string),
+		users:        make(map[string]identity.Student),
+		passwords:    make(map[string]string),
+		marked:       make(map[string]string),
+		accounts:     make(map[string]string),
+		displayNames: make(map[string]string),
+		customPwd:    make(map[string]bool),
 	}
 }
 
@@ -121,6 +126,60 @@ func (f *fakeIdentity) markOf(casdoorUser string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.marked[casdoorUser]
+}
+
+// Profile 返回账号中心账号快照，昵称与密码状态取自测试注入的映射。
+func (f *fakeIdentity) Profile(_ context.Context, casdoorUser string) (*identity.Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.profileErr != nil {
+		return nil, f.profileErr
+	}
+	if f.fail {
+		return nil, errors.New("上游不可用")
+	}
+	return &identity.Account{
+		Name:        casdoorUser,
+		DisplayName: f.displayNames[casdoorUser],
+		AvatarURL:   "https://cdn.example.com/" + casdoorUser + ".png",
+		Properties: map[string]string{
+			"has_custom_password": boolText(f.customPwd[casdoorUser]),
+		},
+	}, nil
+}
+
+// UpdateDisplayName 记录昵称写回结果，供测试断言。
+func (f *fakeIdentity) UpdateDisplayName(_ context.Context, casdoorUser, displayName string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("上游不可用")
+	}
+	f.displayNames[casdoorUser] = displayName
+	return nil
+}
+
+// MarkCustomPassword 记录密码标记，供测试断言下游可见状态。
+func (f *fakeIdentity) MarkCustomPassword(_ context.Context, casdoorUser string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("上游不可用")
+	}
+	f.customPwd[casdoorUser] = true
+	return nil
+}
+
+func (f *fakeIdentity) nicknameOf(casdoorUser string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.displayNames[casdoorUser]
+}
+
+func (f *fakeIdentity) hasCustomPassword(casdoorUser string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.customPwd[casdoorUser]
 }
 
 type captureMailer struct {

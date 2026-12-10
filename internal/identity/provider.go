@@ -42,9 +42,19 @@ type PasswordTokenProvider interface {
 type Account struct {
 	Name        string
 	DisplayName string
+	AvatarURL   string
 	Email       string
 	Tag         string
 	Properties  map[string]string
+}
+
+// HasCustomPassword 判断账号是否已经设置过自定义密码。
+// 首次静默建号写入的是随机密码，学生并不知晓，需要据此提示用户设置。
+func (a *Account) HasCustomPassword() bool {
+	if a == nil || a.Properties == nil {
+		return false
+	}
+	return a.Properties["has_custom_password"] == "true"
 }
 
 // OAuthProvider 用授权码换取账号中心账号，供微信与 QQ 登录使用。
@@ -56,4 +66,16 @@ type OAuthProvider interface {
 // 回写失败不影响本地绑定，由调用方决定是否提示。
 type VerifiedMarker interface {
 	MarkVerified(ctx context.Context, casdoorUser, studentID string) error
+}
+
+// ProfileEditor 维护账号中心账号的展示资料与密码状态。
+// 账号中心是昵称与头像的唯一数据源，本服务只做读写，不留本地副本。
+type ProfileEditor interface {
+	// Profile 读取账号资料快照。
+	Profile(ctx context.Context, casdoorUser string) (*Account, error)
+	// UpdateDisplayName 修改昵称，写回账号中心。
+	UpdateDisplayName(ctx context.Context, casdoorUser, displayName string) error
+	// MarkCustomPassword 在密码写入成功后标记 has_custom_password，
+	// 供下游应用判断该账号是否已具备可用的密码登录方式。
+	MarkCustomPassword(ctx context.Context, casdoorUser string) error
 }
