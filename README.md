@@ -89,6 +89,8 @@ POST /api/auth/campus-login
 
 成功响应包含 `token`、`expiresAt`、`isNewUser`、`student.studentId`、`student.email`、`student.role`、`accountCenterUrl`。
 
+首次静默建号时，服务端会用刚生成的随机初始密码向 Casdoor 换取一次标准令牌，成功则在响应中附加 `casdoorAccessToken`、`casdoorTokenType`、`casdoorExpiresIn`。换取失败只记录告警，登录照常成功。该初始密码只在本次请求的内存中存在，不写库、不写日志。
+
 ## 5. 验证命令
 
 ```

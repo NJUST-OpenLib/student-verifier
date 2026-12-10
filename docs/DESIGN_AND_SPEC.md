@@ -47,13 +47,25 @@
         │                                          │    │  并写入 SQLite 绑定表         │  Tag=verified_student)│
         │                                          │    └─ 若已存在: 同步/确认绑定状态   │                       │
         │                                          │                                    │                       │
-        │                                          ├── 5. 签发/代换用户 OAuth2 Token ──►│                       │
-        │◄── 6. 返回 access_token + refresh_token ──┤◄── 返回标准 JWT ───────────────────┤                       │
+        │                                          ├── 5. 签发本服务 HS256 会话令牌      │                       │
+        │                                          ├── 5a. 仅首次建号: 用临时密码尝试 ──►│                       │
+        │                                          │      Password Grant 换取 access_token                       │
+        │◄── 6. 返回 session_token（必需）──────────┤      该步失败不阻断登录              │                       │
+        │      以及 casdoor_access_token（可选）     │                                    │                       │
         │                                          │                                    │                       │
         ├── 7. POST /api/user/set-password ───────►├── 8. 调用 UpdateUser 设置新密码 ───►│                       │
         ├── 9. 跳转 auth2.njust.store/account ─────────────────────────────────────────►│ (官方绑定微信/QQ/手机) │
 
 ```
+
+### 1.3 会话令牌策略（v2.1 修订）
+
+本服务采用“自有会话令牌 + 可选身份中心令牌”的双令牌模型，替代初版“用临时密码反复重置换取 Casdoor AccessToken”的方案。原因是用户在用户中心改过独立密码后，服务端不掌握明文，任何“先改密码再换票”的做法都会破坏用户已设置的凭证。
+
+1. **自有会话令牌（必需）**：登录态由本服务签发，算法 HS256，密钥来自 `SESSION_SECRET`（不少于 32 字节）。声明包含 `sid`（学号）、`role`（`student` 或 `admin`）、`jti`、`iss`、`iat`、`nbf`、`exp`，有效期取自 `system_settings` 的 `auth.session_ttl_hours`。`/api/me`、`/api/user/set-password`、`/api/verify/*`、`/api/admin/*` 一律只认该令牌。
+2. **可选身份中心令牌**：仅在首次静默建号时，服务端手里存在刚生成的随机初始密码，可顺带调用 Casdoor OAuth2 Password Grant 换取 `casdoor_access_token`，作为附加字段返回给调用方。该字段属于附加能力，换取失败只记录 WARN 日志并跳过，不改变 HTTP 状态与业务码。
+3. **老用户不重置密码**：用户已设置独立密码后，服务端与本次登录均不掌握明文，禁止通过改写 Casdoor 密码换取令牌。此类登录只签发自有会话令牌，返回体中不含 `casdoor_*` 字段。
+4. **令牌不落库**：会话令牌无状态，吊销依赖有效期；轮换 `SESSION_SECRET` 会使存量令牌立即失效。随机初始密码只在本次请求内存中短暂存在，不写入日志、不写入数据库、不写入审计表。
 
 ---
 
@@ -240,18 +252,26 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   "code": 0,
   "message": "登录成功",
   "data": {
-    "access_token": "eyJhbGciOiJSUzI1NiIs...",
-    "refresh_token": "eyJhbGciOiJSUzI1NiIs...",
-    "expires_in": 604800,
+    "session_token": "eyJhbGciOiJIUzI1NiIs...",
+    "token_type": "Bearer",
+    "expires_in": 43200,
     "is_new_user": true,
     "student_id": "2026000001",
-    "real_name": "张三"
+    "real_name": "张三",
+    "casdoor_access_token": "eyJhbGciOiJSUzI1NiIs...",
+    "casdoor_token_type": "Bearer",
+    "casdoor_expires_in": 604800
   }
 }
 
 ```
 
 
+
+* **字段说明**：
+  * `session_token` 为本服务签发的 HS256 会话令牌，所有需要登录态的接口只认此令牌，请求头写法 `Authorization: Bearer <session_token>`。
+  * `casdoor_access_token`、`casdoor_token_type`、`casdoor_expires_in` 为可选字段，仅在该学号首次静默建号、且用临时随机密码向 Casdoor 换取成功时出现。
+  * 换取失败、或该学号已存在时，三个 `casdoor_*` 字段整体不出现，`code` 仍为 `0`，登录流程不受影响。
 
 #### 2. `GET /api/auth/login-url` —— 获取标准 Casdoor OAuth2 授权跳转地址
 
@@ -465,9 +485,10 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 1. **证书多行/单行兼容加载**：
 读取 `CASDOOR_CERTIFICATE` 时，自动执行 `strings.ReplaceAll(rawCert, `\n`, "\n")`，确保无论在 `.env` 中写单行 `\n` 转义还是直接贴多行 PEM 块都能被 `casdoorsdk.InitConfig` 正常解析。
-2. **老用户再次通过 `campus-login` 登录时的 Token 签发机制**：
-* 当新用户静默建号时，后端生成 32 位随机密码 `initPass` 调用 `casdoorsdk.AddUser`，随后立即调用 Casdoor OAuth2 Password Grant（`POST https://auth2.njust.store/api/login/oauth/access_token`，参数 `grant_type=password`, `client_id`, `client_secret`, `username=StudentID`, `password=initPass`）换取 `access_token` 和 `refresh_token`。
-* **关键边界处理**：如果该学号对应的老用户已经在个人中心设置过自己的独立密码（`has_custom_password == "true"`），后端不知道其明文密码。此时后端在校验完学校 CAS `ST` 票据确认是本人后，先调用 `casdoorsdk.GetUser` 备份其现有属性，临时生成一个随机密码通过 `casdoorsdk.UpdateUser` 写入并立即完成 Password Grant 换取 Token（或调用 Casdoor 管理员接口 `/api/get-token`），同时保留 `has_custom_password` 标记（或在未设过独立密码时直接覆盖临时密码换票），确保 100% 签发成功。
+2. **登录时的 Token 签发机制（v2.1 修订）**：
+* **会话令牌**：无论新用户还是老用户，`campus-login` 成功后统一签发本服务 HS256 会话令牌，规则见 1.3 节，有效期取自 `auth.session_ttl_hours`。
+* **首次静默建号**：后端生成 32 位随机初始密码 `initPass` 调用 `casdoorsdk.AddUser`，随后用该密码调用 Casdoor OAuth2 Password Grant（`grant_type=password`、`client_id`、`client_secret`、`username=学号`、`password=initPass`）尝试换取 `access_token`。换取成功时作为可选字段 `casdoor_access_token` 返回，失败只记 WARN 日志并跳过。
+* **老用户边界处理（禁止重置换票）**：该学号已存在时，服务端不掌握其密码。禁止使用 `casdoorsdk.UpdateUser` 改写密码后再换票，也禁止调用管理员接口强签发。此类登录只签发自有会话令牌，返回体不含 `casdoor_*` 字段，用户已设置的独立密码保持不变。
 
 
 3. **Casdoor 用户属性回写规范**：
@@ -547,8 +568,8 @@ user.Properties["verified_at"] = time.Now().Format(time.RFC3339)
 * **实施目标**：打通 Casdoor 账号静默创建、JWT 鉴权中间件、属性回写以及免旧密码设密接口。
 * **涉及文件**：`casdoor_client.go`、`middleware.go`、`handlers_auth.go`
 * **验收标准**：
-1. 调用 `POST /api/auth/campus-login` 传入真实 `ST` 票据，返回有效 `access_token`，且在 `https://auth2.njust.store` 后台可见以学号命名的用户已自动创建、`Tag` 为 `verified_student`。
-2. 携带该 `access_token` 调用 `GET /api/me` 正确返回用户信息；调用 `POST /api/user/set-password` 设密后，可在 Casdoor 登录页直接用“学号 + 新密码”登录。
+1. 调用 `POST /api/auth/campus-login` 传入真实 `ST` 票据，返回有效 `session_token`；若该学号为首次建号且 Casdoor 换取成功，同时返回 `casdoor_access_token`。在 `https://auth2.njust.store` 后台可见以学号命名的用户已自动创建、`Tag` 为 `verified_student`。
+2. 携带 `session_token` 调用需要登录态的接口能正确返回用户信息；调用 `POST /api/user/set-password` 设密后，可在 Casdoor 登录页直接用“学号 + 新密码”登录。
 
 
 
@@ -666,6 +687,46 @@ verify.njust.store {
 ```
 
 ```
+
+---
+
+### 附录 A：实施偏差记录
+
+本节记录代码落地与本文档正文不一致之处，避免文档与实现长期分叉。偏差 1 已由项目负责人确认，偏差 2 尚待决策。
+
+#### 偏差 1：会话令牌策略（已确认，正文已按 1.3 节修订）
+
+正文初版要求直登接口返回 Casdoor 标准 `access_token` 与 `refresh_token`，并为老用户临时改写密码后换票，以保证“100% 签发成功”。该做法会破坏用户已设置的独立密码，且需要在数据库中保存或反复重置明文密码。
+
+现状：改为自有 HS256 会话令牌承担登录态；首次静默建号时顺带换取一次 Casdoor 令牌作为可选字段，失败不阻断。详见 1.3 节与 5.1 节。
+
+#### 偏差 2：工程结构与接口契约（待决策）
+
+第一批代码按 Go 常规分层实现，未采用本文档第 2、3、5 章规定的平铺文件与表结构。逐项对照如下。
+
+| 项目 | 本文档正文 | 当前实现 |
+| --- | --- | --- |
+| 目录结构 | 根目录 12 个平铺文件（`config.go`、`db.go`、`casdoor_client.go` 等） | `internal/config`、`internal/db`、`internal/store`、`internal/cas`、`internal/identity`、`internal/httpapi` 等分包，入口 `main.go` |
+| 学生绑定表 | `student_bindings`，`casdoor_user_id` 与 `student_id` 双 UNIQUE，字段 `verify_method`、`verified_email` | `student_profiles`（单学号主键，无跨账号占用约束）、`campus_tickets`、`email_verifications` |
+| 配置表字段 | `setting_key`、`setting_value` | `key`、`value`、`updated_at` |
+| 审计表字段 | `casdoor_user_id`、`action` | `event`、`student_id`、`client_ip`、`detail` |
+| 响应格式 | `{"code":0,"message":"ok","data":{}}`，数字业务码 | `{"ok":true,"data":{}}` 与 `{"ok":false,"error":{"code","message"}}`，字符串错误码 |
+| 用户信息接口 | `GET /api/me` | `GET /api/user/profile` |
+| OAuth 跳转 | `/api/auth/login-url`、`/api/auth/callback` | 未实现，前端直接跳转 Casdoor 账号中心 |
+| 公开状态 | `GET /api/system/public-info` | 未实现 |
+| 存量用户补认证 | `POST /api/verify/cas/ticket` | 未实现 |
+| 后台接口 | `/api/admin/smtp`（GET/POST）、`/api/admin/smtp/test` | `/api/admin/settings`（GET/PUT）、`/api/admin/settings/catalog`、`/api/admin/settings/smtp-test`、`/api/admin/overview` |
+| 配置键命名 | 下划线，如 `smtp_mock_mode` | 点分，如 `smtp.mock_enabled` |
+| Mock 发信 | 响应体回显 `debug_code` | 只写日志，接口不回显验证码 |
+| 管理员判定 | `ADMIN_USER_IDS=built-in/admin` | `ADMIN_STUDENT_IDS=学号` |
+| SMTP 加密 | `smtp_encryption` 三态：`ssl`、`starttls`、`none` | 按端口推导：465 用隐式 TLS，其余尝试 STARTTLS，未开放明文模式 |
+| 票据入参 | 支持 `raw_url` 自动拆分 `ticket` 与 `service` | 只接受 `ticket` 与 `service` 两个字段 |
+| 前端 | Tailwind CSS v3 + Alpine.js v3，`//go:embed` 内嵌 | 尚未实现；按项目指令将改用 Vue 3 CDN 全局构建 |
+
+处置方式二选一：
+
+1. 以本文档为准重排代码：迁移到平铺文件、改造三张表、改响应格式与接口路径、补 `raw_url` 与 OAuth 跳转。改动面覆盖全部已交付文件，需要重跑全部测试。
+2. 以当前实现为准修订文档第 2、3、5 章：保留分包结构与现有契约，把文档改成实际形态，并补齐缺失功能的待办清单。
 
 ---
 
