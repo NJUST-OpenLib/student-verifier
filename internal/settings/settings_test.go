@@ -2,10 +2,12 @@ package settings
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/njust-store/student-verifier/internal/config"
 	"github.com/njust-store/student-verifier/internal/db"
@@ -28,11 +30,18 @@ func newTestService(t *testing.T) *Service {
 	t.Helper()
 	ctx := context.Background()
 
-	handle, err := db.Open(ctx, filepath.Join(t.TempDir(), "settings.db"))
+	workDir, err := os.MkdirTemp("", "student-verifier-settings-")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	handle, err := db.Open(ctx, filepath.Join(workDir, "settings.db"))
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
-	t.Cleanup(func() { handle.Close() })
+	t.Cleanup(func() {
+		handle.Close()
+		removeTempDir(workDir)
+	})
 	if err := db.Migrate(ctx, handle); err != nil {
 		t.Fatalf("迁移测试数据库失败: %v", err)
 	}
@@ -179,5 +188,16 @@ func TestConcurrentReadWrite(t *testing.T) {
 
 	if got := service.EmailCodeCooldown(ctx).Seconds(); got != 30 {
 		t.Fatalf("并发读写后取值错误: %v", got)
+	}
+}
+
+// removeTempDir 在 Windows 上重试删除临时目录，
+// SQLite 关闭连接后文件句柄可能延迟释放，直接删除会报目录非空。
+func removeTempDir(dir string) {
+	for attempt := 0; attempt < 20; attempt++ {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

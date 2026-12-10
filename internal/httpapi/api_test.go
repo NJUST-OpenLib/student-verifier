@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sync"
@@ -29,10 +30,12 @@ import (
 const testAdminID = "2026000001"
 
 type fakeIdentity struct {
-	mu        sync.Mutex
-	users     map[string]identity.Student
-	passwords map[string]string
-	fail      bool
+	mu          sync.Mutex
+	users       map[string]identity.Student
+	passwords   map[string]string
+	fail        bool
+	tokenErr    error
+	issuedToken *identity.ExternalToken
 }
 
 func newFakeIdentity() *fakeIdentity {
@@ -42,17 +45,30 @@ func newFakeIdentity() *fakeIdentity {
 	}
 }
 
-func (f *fakeIdentity) EnsureStudent(_ context.Context, student identity.Student) (bool, error) {
+func (f *fakeIdentity) EnsureStudent(_ context.Context, student identity.Student) (bool, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail {
-		return false, errors.New("上游不可用")
+		return false, "", errors.New("上游不可用")
 	}
 	if _, exists := f.users[student.StudentID]; exists {
-		return false, nil
+		return false, "", nil
 	}
 	f.users[student.StudentID] = student
-	return true, nil
+	return true, "temp-password", nil
+}
+
+// PasswordGrant 模拟密码模式换取身份中心令牌，供可选字段测试使用。
+func (f *fakeIdentity) PasswordGrant(_ context.Context, username, password string) (*identity.ExternalToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tokenErr != nil {
+		return nil, f.tokenErr
+	}
+	if username == "" || password == "" {
+		return nil, errors.New("缺少账号或密码")
+	}
+	return f.issuedToken, nil
 }
 
 func (f *fakeIdentity) SetPassword(_ context.Context, studentID, newPassword string) error {
@@ -113,7 +129,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		ticket := r.URL.Query().Get("ticket")
 		w.Header().Set("Content-Type", "application/json")
 		switch ticket {
-		case "ST-good":
+		case "ST-good", "ST-good-second":
 			io.WriteString(w, `{"serviceResponse":{"authenticationSuccess":{"user":"2026000001","attributes":{"cn":"张三"}}}}`)
 		case "ST-student":
 			io.WriteString(w, `{"serviceResponse":{"authenticationSuccess":{"user":"2026000002","attributes":{}}}}`)
@@ -123,11 +139,18 @@ func newTestEnv(t *testing.T) *testEnv {
 	}))
 	t.Cleanup(casServer.Close)
 
-	handle, err := db.Open(ctx, filepath.Join(t.TempDir(), "api.db"))
+	workDir, err := os.MkdirTemp("", "student-verifier-api-")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	handle, err := db.Open(ctx, filepath.Join(workDir, "api.db"))
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
-	t.Cleanup(func() { handle.Close() })
+	t.Cleanup(func() {
+		handle.Close()
+		removeWithRetry(workDir)
+	})
 	if err := db.Migrate(ctx, handle); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
@@ -293,6 +316,67 @@ func TestCampusLoginCreatesAccount(t *testing.T) {
 	}
 	if profile.LoginCount != 1 || profile.CasdoorUser != testAdminID {
 		t.Fatalf("档案写入异常: %+v", profile)
+	}
+}
+
+func TestCampusLoginReturnsCasdoorTokenOnFirstLogin(t *testing.T) {
+	env := newTestEnv(t)
+	env.identity.issuedToken = &identity.ExternalToken{
+		AccessToken: "casdoor-access-token",
+		TokenType:   "Bearer",
+		ExpiresIn:   3600,
+	}
+
+	_, data := login(t, env.router, "ST-good")
+
+	if data["casdoorAccessToken"] != "casdoor-access-token" {
+		t.Fatalf("首次建号应返回身份中心令牌，实际: %v", data["casdoorAccessToken"])
+	}
+	if data["casdoorTokenType"] != "Bearer" {
+		t.Fatalf("令牌类型错误: %v", data["casdoorTokenType"])
+	}
+	if expiresIn, _ := data["casdoorExpiresIn"].(float64); expiresIn != 3600 {
+		t.Fatalf("令牌有效期错误: %v", data["casdoorExpiresIn"])
+	}
+}
+
+func TestCampusLoginToleratesTokenExchangeFailure(t *testing.T) {
+	env := newTestEnv(t)
+	env.identity.tokenErr = errors.New("casdoor unavailable")
+
+	_, data := login(t, env.router, "ST-good")
+
+	if _, exists := data["casdoorAccessToken"]; exists {
+		t.Fatal("换取失败时不应返回令牌字段")
+	}
+	token, _ := data["token"].(string)
+	if token == "" {
+		t.Fatal("换取失败不应阻断登录态签发")
+	}
+}
+
+func TestCampusLoginSkipsTokenExchangeForReturningUser(t *testing.T) {
+	env := newTestEnv(t)
+	env.identity.issuedToken = &identity.ExternalToken{AccessToken: "should-not-appear", TokenType: "Bearer"}
+
+	login(t, env.router, "ST-good")
+
+	status, response := call(t, env.router, http.MethodPost, "/api/auth/campus-login", map[string]string{
+		"ticket":  "ST-good-second",
+		"service": "https://bkjw.njust.edu.cn/index",
+	}, "")
+	if status != http.StatusOK {
+		t.Fatalf("二次登录失败: %d", status)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(response.Data, &data); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+	if created, _ := data["isNewUser"].(bool); created {
+		t.Fatal("二次登录不应标记为新用户")
+	}
+	if _, exists := data["casdoorAccessToken"]; exists {
+		t.Fatal("非首次建号不应返回身份中心令牌")
 	}
 }
 
@@ -568,4 +652,15 @@ func extractCode(t *testing.T, body string) string {
 		t.Fatalf("未能从邮件正文提取验证码: %s", body)
 	}
 	return match[1]
+}
+
+// removeWithRetry 在 Windows 上重试删除临时目录，
+// SQLite 关闭连接后文件句柄可能延迟释放，直接删除会报目录非空。
+func removeWithRetry(dir string) {
+	for attempt := 0; attempt < 20; attempt++ {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

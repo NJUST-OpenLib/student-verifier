@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,12 +15,17 @@ func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 
-	handle, err := db.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
+	workDir, err := os.MkdirTemp("", "student-verifier-store-")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	handle, err := db.Open(ctx, filepath.Join(workDir, "test.db"))
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
 	t.Cleanup(func() {
 		handle.Close()
+		removeTempDir(workDir)
 	})
 	if err := db.Migrate(ctx, handle); err != nil {
 		t.Fatalf("迁移测试数据库失败: %v", err)
@@ -171,5 +177,16 @@ func TestAuditLog(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("审计计数错误: %d", count)
+	}
+}
+
+// removeTempDir 在 Windows 上重试删除临时目录，
+// SQLite 关闭连接后文件句柄可能延迟释放，直接删除会报目录非空。
+func removeTempDir(dir string) {
+	for attempt := 0; attempt < 20; attempt++ {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
