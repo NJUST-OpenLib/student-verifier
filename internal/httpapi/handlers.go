@@ -1,0 +1,552 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"net/mail"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/njust-store/student-verifier/internal/auth"
+	"github.com/njust-store/student-verifier/internal/cas"
+	"github.com/njust-store/student-verifier/internal/config"
+	"github.com/njust-store/student-verifier/internal/db"
+	"github.com/njust-store/student-verifier/internal/identity"
+	mailer "github.com/njust-store/student-verifier/internal/mail"
+	"github.com/njust-store/student-verifier/internal/settings"
+	"github.com/njust-store/student-verifier/internal/store"
+	"github.com/patrickmn/go-cache"
+)
+
+const (
+	purposeEmailVerify = "email_verify"
+
+	maxLoginPerMinute   = 30
+	maxPasswordPer10Min = 10
+	maxCodePerHour      = 5
+)
+
+var studentIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{4,32}$`)
+
+// Mailer 抽象发信能力，便于测试注入替身。
+type Mailer interface {
+	Send(ctx context.Context, cfg settings.SMTPConfig, msg mailer.Message) error
+}
+
+// Handlers 持有全部依赖，所有 HTTP 处理器都是它的方法。
+type Handlers struct {
+	cfg       *config.Config
+	log       *slog.Logger
+	settings  *settings.Service
+	store     *store.Store
+	tokens    *auth.Issuer
+	identity  identity.Provider
+	sender    Mailer
+	cas       *cas.Validator
+	cache     *cache.Cache
+	startedAt time.Time
+}
+
+func newHandlers(
+	cfg *config.Config,
+	log *slog.Logger,
+	settingsService *settings.Service,
+	dataStore *store.Store,
+	issuer *auth.Issuer,
+	provider identity.Provider,
+	sender Mailer,
+	validator *cas.Validator,
+) *Handlers {
+	return &Handlers{
+		cfg:       cfg,
+		log:       log,
+		settings:  settingsService,
+		store:     dataStore,
+		tokens:    issuer,
+		identity:  provider,
+		sender:    sender,
+		cas:       validator,
+		cache:     cache.New(10*time.Minute, 20*time.Minute),
+		startedAt: time.Now(),
+	}
+}
+
+type campusLoginRequest struct {
+	Ticket  string `json:"ticket"`
+	Service string `json:"service"`
+}
+
+type studentView struct {
+	StudentID     string `json:"studentId"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"emailVerified"`
+	Role          string `json:"role"`
+}
+
+type campusLoginResponse struct {
+	Token            string      `json:"token"`
+	TokenType        string      `json:"tokenType"`
+	ExpiresAt        string      `json:"expiresAt"`
+	IsNewUser        bool        `json:"isNewUser"`
+	Student          studentView `json:"student"`
+	AccountCenterURL string      `json:"accountCenterUrl"`
+}
+
+// campusLogin 核销学校 CAS 票据，静默建立账号并签发登录态。
+func (h *Handlers) campusLogin(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	if allowed, _ := h.hit("login:"+clientIP(c), maxLoginPerMinute, time.Minute); !allowed {
+		respondError(c, http.StatusTooManyRequests, codeRateLimited, "登录请求过于频繁，请稍后再试")
+		return
+	}
+
+	var req campusLoginRequest
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
+	service := strings.TrimSpace(req.Service)
+	if _, err := cas.ValidateServiceURL(service, h.settings.AllowedCASHosts(ctx)); err != nil {
+		h.log.Warn("拒绝未授权的 service",
+			"service", service,
+			"ip", clientIP(c),
+			"request_id", c.GetString(contextRequestID),
+		)
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
+	result, err := h.cas.Validate(ctx, req.Ticket, service)
+	if err != nil {
+		if errors.Is(err, cas.ErrInvalidTicket) {
+			h.writeAudit(ctx, "campus_login_invalid_ticket", "", clientIP(c), "票据核销未通过")
+			respondError(c, http.StatusUnauthorized, codeUnauthorized, "校园票据无效或已使用，请重新进入")
+			return
+		}
+		h.log.Error("核销票据失败", "error", err.Error(), "request_id", c.GetString(contextRequestID))
+		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "统一身份认证服务暂时不可用")
+		return
+	}
+
+	studentID := strings.TrimSpace(result.StudentID)
+	if !studentIDPattern.MatchString(studentID) {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, "学号格式不正确")
+		return
+	}
+
+	if err := h.store.ConsumeTicket(ctx, hashTicket(req.Ticket, service), studentID, service, clientIP(c)); err != nil {
+		if errors.Is(err, store.ErrTicketReused) {
+			respondError(c, http.StatusConflict, codeConflict, "该票据已被使用，请重新进入")
+			return
+		}
+		h.internalError(c, "记录票据失败", err)
+		return
+	}
+
+	email := studentID + h.settings.EmailSuffix(ctx)
+	displayName := pickDisplayName(result.Attributes, studentID)
+
+	created, err := h.identity.EnsureStudent(ctx, identity.Student{
+		StudentID:   studentID,
+		Email:       email,
+		DisplayName: displayName,
+		Tag:         identity.VerifiedTag,
+	})
+	if err != nil {
+		h.log.Error("同步账号中心失败",
+			"student_id", studentID,
+			"error", err.Error(),
+			"request_id", c.GetString(contextRequestID),
+		)
+		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "账号中心暂时不可用，请稍后重试")
+		return
+	}
+
+	profile, _, err := h.store.UpsertProfile(ctx, studentID, result.StudentID, email, studentID)
+	if err != nil {
+		h.internalError(c, "写入学生档案失败", err)
+		return
+	}
+
+	role := auth.RoleStudent
+	if h.isAdmin(studentID) {
+		role = auth.RoleAdmin
+	}
+
+	ttl := h.settings.SessionTTL(ctx)
+	token, expiresAt, err := h.tokens.Issue(studentID, role, ttl)
+	if err != nil {
+		h.internalError(c, "签发登录态失败", err)
+		return
+	}
+
+	h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", created))
+
+	respondOK(c, campusLoginResponse{
+		Token:            token,
+		TokenType:        "Bearer",
+		ExpiresAt:        expiresAt.Format(time.RFC3339),
+		IsNewUser:        created,
+		Student:          h.studentView(profile, role),
+		AccountCenterURL: h.cfg.Casdoor.Endpoint + "/account",
+	})
+}
+
+// profile 返回当前登录学生的档案。
+func (h *Handlers) profile(c *gin.Context) {
+	ctx := c.Request.Context()
+	studentID := c.GetString(contextStudentID)
+
+	record, err := h.store.GetProfile(ctx, studentID)
+	if err != nil {
+		if errors.Is(err, store.ErrProfileNotFound) {
+			respondError(c, http.StatusNotFound, codeNotFound, "学生档案不存在")
+			return
+		}
+		h.internalError(c, "读取学生档案失败", err)
+		return
+	}
+	respondOK(c, map[string]any{
+		"student": h.studentView(record, c.GetString(contextRole)),
+		"account": map[string]string{
+			"centerUrl":   h.cfg.Casdoor.Endpoint + "/account",
+			"casdoorUser": record.CasdoorUser,
+		},
+	})
+}
+
+type setPasswordRequest struct {
+	Password        string `json:"password"`
+	ConfirmPassword string `json:"confirmPassword"`
+}
+
+// setPassword 免旧密码为学生账号设置站内密码。
+func (h *Handlers) setPassword(c *gin.Context) {
+	ctx := c.Request.Context()
+	studentID := c.GetString(contextStudentID)
+
+	if allowed, _ := h.hit("pwd:"+studentID, maxPasswordPer10Min, 10*time.Minute); !allowed {
+		respondError(c, http.StatusTooManyRequests, codeRateLimited, "操作过于频繁，请稍后再试")
+		return
+	}
+
+	var req setPasswordRequest
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+	if req.Password != req.ConfirmPassword {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, "两次输入的密码不一致")
+		return
+	}
+	if err := validatePassword(req.Password, studentID); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
+	if err := h.identity.SetPassword(ctx, studentID, req.Password); err != nil {
+		h.log.Error("设置密码失败",
+			"student_id", studentID,
+			"error", err.Error(),
+			"request_id", c.GetString(contextRequestID),
+		)
+		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "账号中心暂时不可用，请稍后重试")
+		return
+	}
+
+	h.writeAudit(ctx, "password_set", studentID, clientIP(c), "")
+	respondOK(c, map[string]any{
+		"passwordSet": true,
+		"message":     "站内密码已更新，可使用学号与密码登录账号中心",
+	})
+}
+
+type sendCodeRequest struct {
+	Email string `json:"email"`
+}
+
+// sendEmailCode 向学生教育邮箱发送验证码。
+func (h *Handlers) sendEmailCode(c *gin.Context) {
+	ctx := c.Request.Context()
+	studentID := c.GetString(contextStudentID)
+
+	var req sendCodeRequest
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" {
+		email = strings.ToLower(studentID + h.settings.EmailSuffix(ctx))
+	}
+	if err := h.validateCampusEmail(c, studentID, email); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
+	cooldown := h.settings.EmailCodeCooldown(ctx)
+	if last, exists, err := h.store.LastCodeCreatedAt(ctx, studentID, purposeEmailVerify); err != nil {
+		h.internalError(c, "读取发码记录失败", err)
+		return
+	} else if exists {
+		if remaining := cooldown - time.Since(last); remaining > 0 {
+			c.Header("Retry-After", fmt.Sprintf("%d", int(remaining.Seconds())+1))
+			respondError(c, http.StatusTooManyRequests, codeRateLimited,
+				fmt.Sprintf("发送过于频繁，请 %d 秒后再试", int(remaining.Seconds())+1))
+			return
+		}
+	}
+
+	if allowed, _ := h.hit("code:"+studentID, maxCodePerHour, time.Hour); !allowed {
+		respondError(c, http.StatusTooManyRequests, codeRateLimited, "本小时发送次数已达上限，请稍后再试")
+		return
+	}
+
+	code, err := generateCode()
+	if err != nil {
+		h.internalError(c, "生成验证码失败", err)
+		return
+	}
+
+	ttl := h.settings.EmailCodeTTL(ctx)
+	if _, err := h.store.CreateEmailCode(ctx, studentID, email, purposeEmailVerify, hashCode(code, studentID), time.Now().Add(ttl)); err != nil {
+		h.internalError(c, "写入验证码失败", err)
+		return
+	}
+
+	body := buildCodeEmail(code, int(ttl.Minutes()))
+	if err := h.sender.Send(ctx, h.settings.SMTP(ctx), mailer.Message{
+		To:      email,
+		Subject: "南理工校园账号中心验证码",
+		Body:    body,
+	}); err != nil {
+		h.log.Error("发送验证码邮件失败",
+			"student_id", studentID,
+			"error", err.Error(),
+			"request_id", c.GetString(contextRequestID),
+		)
+		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "邮件发送失败，请稍后重试")
+		return
+	}
+
+	h.writeAudit(ctx, "email_code_sent", studentID, clientIP(c), "email="+maskEmail(email))
+	respondOK(c, map[string]any{
+		"expiresIn": int(ttl.Seconds()),
+		"email":     maskEmail(email),
+	})
+}
+
+type confirmCodeRequest struct {
+	Code string `json:"code"`
+}
+
+// confirmEmailCode 校验验证码并标记邮箱已验证。
+func (h *Handlers) confirmEmailCode(c *gin.Context) {
+	ctx := c.Request.Context()
+	studentID := c.GetString(contextStudentID)
+
+	var req confirmCodeRequest
+	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if len(code) != 6 || !isDigits(code) {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, "验证码为 6 位数字")
+		return
+	}
+
+	record, err := h.store.LatestEmailCode(ctx, studentID, purposeEmailVerify)
+	if err != nil {
+		if errors.Is(err, store.ErrCodeNotFound) {
+			respondError(c, http.StatusBadRequest, codeInvalidRequest, "请先获取验证码")
+			return
+		}
+		h.internalError(c, "读取验证码失败", err)
+		return
+	}
+	if record.Consumed {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, "验证码已使用，请重新获取")
+		return
+	}
+	if record.Attempts >= h.settings.EmailCodeMaxAttempts(ctx) {
+		respondError(c, http.StatusTooManyRequests, codeRateLimited, "校验次数过多，请重新获取验证码")
+		return
+	}
+
+	expiresAt, err := db.ParseText(record.ExpiresAt)
+	if err != nil || time.Now().After(expiresAt) {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, "验证码已过期，请重新获取")
+		return
+	}
+
+	expected := hashCode(code, studentID)
+	if subtle.ConstantTimeCompare([]byte(expected), []byte(record.CodeHash)) != 1 {
+		if _, err := h.store.IncrementAttempts(ctx, record.ID); err != nil {
+			h.log.Error("累加校验次数失败", "error", err.Error())
+		}
+		h.writeAudit(ctx, "email_code_mismatch", studentID, clientIP(c), "")
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, "验证码不正确")
+		return
+	}
+
+	if err := h.store.ConsumeCode(ctx, record.ID); err != nil {
+		if errors.Is(err, store.ErrCodeConsumed) {
+			respondError(c, http.StatusBadRequest, codeInvalidRequest, "验证码已使用，请重新获取")
+			return
+		}
+		h.internalError(c, "标记验证码失败", err)
+		return
+	}
+
+	if err := h.store.MarkEmailVerified(ctx, studentID, record.Email); err != nil {
+		h.internalError(c, "更新邮箱验证状态失败", err)
+		return
+	}
+
+	h.writeAudit(ctx, "email_verified", studentID, clientIP(c), "email="+maskEmail(record.Email))
+	respondOK(c, map[string]any{
+		"emailVerified": true,
+		"email":         maskEmail(record.Email),
+	})
+}
+
+func (h *Handlers) studentView(profile *store.Profile, role string) studentView {
+	return studentView{
+		StudentID:     profile.StudentID,
+		Email:         profile.Email,
+		EmailVerified: profile.EmailVerified,
+		Role:          role,
+	}
+}
+
+func (h *Handlers) isAdmin(studentID string) bool {
+	for _, candidate := range h.cfg.AdminStudentIDs {
+		if candidate == studentID {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handlers) validateCampusEmail(c *gin.Context, studentID, email string) error {
+	suffix := h.settings.EmailSuffix(c.Request.Context())
+	if !strings.HasSuffix(email, suffix) {
+		return fmt.Errorf("仅支持 %s 教育邮箱", suffix)
+	}
+	address, err := mail.ParseAddress(email)
+	if err != nil || !strings.EqualFold(address.Address, email) {
+		return errors.New("邮箱格式不正确")
+	}
+	local := strings.TrimSuffix(email, suffix)
+	if !strings.EqualFold(local, studentID) {
+		return errors.New("邮箱账号必须与学号一致")
+	}
+	return nil
+}
+
+func (h *Handlers) writeAudit(ctx context.Context, event, studentID, ip, detail string) {
+	if err := h.store.AppendAudit(ctx, event, studentID, ip, detail); err != nil {
+		h.log.Warn("写审计日志失败", "event", event, "error", err.Error())
+	}
+}
+
+func (h *Handlers) internalError(c *gin.Context, message string, err error) {
+	h.log.Error(message,
+		"error", err.Error(),
+		"path", c.Request.URL.Path,
+		"request_id", c.GetString(contextRequestID),
+	)
+	respondError(c, http.StatusInternalServerError, codeInternal, "服务内部错误，请稍后重试")
+}
+
+func validatePassword(password, studentID string) error {
+	if len(password) < 8 || len(password) > 72 {
+		return errors.New("密码长度需为 8 到 72 个字符")
+	}
+	if strings.ContainsAny(password, " \t\r\n") {
+		return errors.New("密码不允许包含空白字符")
+	}
+	if strings.EqualFold(password, studentID) {
+		return errors.New("密码不能与学号相同")
+	}
+	var hasLetter, hasDigit bool
+	for _, r := range password {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+			hasLetter = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		}
+	}
+	if !hasLetter || !hasDigit {
+		return errors.New("密码需同时包含字母与数字")
+	}
+	return nil
+}
+
+func generateCode() (string, error) {
+	value, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return "", fmt.Errorf("生成验证码失败: %w", err)
+	}
+	return fmt.Sprintf("%06d", value.Int64()), nil
+}
+
+func hashCode(code, studentID string) string {
+	sum := sha256.Sum256([]byte(code + "|" + studentID + "|" + purposeEmailVerify))
+	return hex.EncodeToString(sum[:])
+}
+
+func hashTicket(ticket, service string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(ticket) + "|" + strings.TrimSpace(service)))
+	return hex.EncodeToString(sum[:])
+}
+
+func isDigits(value string) bool {
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func maskEmail(email string) string {
+	at := strings.IndexByte(email, '@')
+	if at <= 0 {
+		return "***"
+	}
+	return email[:1] + "***" + email[at:]
+}
+
+func pickDisplayName(attributes map[string]string, fallback string) string {
+	for _, key := range []string{"cn", "name", "displayName", "display_name"} {
+		if value := strings.TrimSpace(attributes[key]); value != "" {
+			return value
+		}
+	}
+	return fallback
+}
+
+func buildCodeEmail(code string, minutes int) string {
+	return fmt.Sprintf(
+		`<div style="font-family:system-ui,sans-serif;line-height:1.6;color:#111">
+<p>你的验证码是：</p>
+<p style="font-size:28px;font-weight:700;letter-spacing:6px">%s</p>
+<p>%d 分钟内有效。若非本人操作，请忽略本邮件。</p>
+</div>`, code, minutes)
+}
