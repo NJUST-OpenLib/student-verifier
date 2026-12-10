@@ -20,6 +20,8 @@ const (
 	codeRateLimited    = "rate_limited"
 	codeUpstreamFailed = "upstream_failed"
 	codeInternal       = "internal_error"
+	// codeVerificationRequired 表示会话尚未绑定学号，需要先完成补认证。
+	codeVerificationRequired = "verification_required"
 )
 
 const maxBodyBytes = 1 << 20

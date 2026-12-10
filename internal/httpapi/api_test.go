@@ -33,6 +33,8 @@ type fakeIdentity struct {
 	mu          sync.Mutex
 	users       map[string]identity.Student
 	passwords   map[string]string
+	marked      map[string]string
+	accounts    map[string]string
 	fail        bool
 	tokenErr    error
 	issuedToken *identity.ExternalToken
@@ -42,6 +44,8 @@ func newFakeIdentity() *fakeIdentity {
 	return &fakeIdentity{
 		users:     make(map[string]identity.Student),
 		passwords: make(map[string]string),
+		marked:    make(map[string]string),
+		accounts:  make(map[string]string),
 	}
 }
 
@@ -88,6 +92,37 @@ func (f *fakeIdentity) Exists(_ context.Context, studentID string) (bool, error)
 	return exists, nil
 }
 
+// MarkVerified 记录回写的核验标签，供补认证测试断言。
+func (f *fakeIdentity) MarkVerified(_ context.Context, casdoorUser, studentID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("上游不可用")
+	}
+	f.marked[casdoorUser] = studentID
+	return nil
+}
+
+// ExchangeCode 用测试预设的授权码换取账号中心账号。
+func (f *fakeIdentity) ExchangeCode(_ context.Context, code string) (*identity.Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return nil, errors.New("上游不可用")
+	}
+	name, exists := f.accounts[code]
+	if !exists {
+		return nil, errors.New("授权码无效")
+	}
+	return &identity.Account{Name: name}, nil
+}
+
+func (f *fakeIdentity) markOf(casdoorUser string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.marked[casdoorUser]
+}
+
 type captureMailer struct {
 	mu    sync.Mutex
 	count int
@@ -114,10 +149,12 @@ func (m *captureMailer) lastMessage() mailer.Message {
 
 type testEnv struct {
 	router   *gin.Engine
+	handlers *Handlers
 	settings *settings.Service
 	store    *store.Store
 	identity *fakeIdentity
 	mailer   *captureMailer
+	issuer   *auth.Issuer
 	casURL   string
 }
 
@@ -199,10 +236,11 @@ func newTestEnv(t *testing.T) *testEnv {
 		store:    store.New(handle),
 		identity: provider,
 		mailer:   capture,
+		issuer:   issuer,
 		casURL:   casServer.URL,
 	}
 
-	env.router = NewRouter(Deps{
+	engine, handlers := newEngine(Deps{
 		Config:   cfg,
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Settings: settingsService,
@@ -213,6 +251,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		CAS:      cas.NewValidator(cas.StaticBaseURL(casServer.URL), 3*time.Second),
 		Version:  "test",
 	})
+	env.router = engine
+	env.handlers = handlers
 	return env
 }
 

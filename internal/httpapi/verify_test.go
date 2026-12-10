@@ -1,0 +1,413 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/njust-store/student-verifier/internal/auth"
+	"github.com/njust-store/student-verifier/internal/store"
+)
+
+var sixDigits = regexp.MustCompile(`[0-9]{6}`)
+
+// pendingSession 签发一个待补认证会话，模拟账号中心登录但未绑定学号的用户。
+func pendingSession(t *testing.T, env *testEnv, casdoorUser string) string {
+	t.Helper()
+	token, _, err := env.issuer.IssueSession(auth.Session{
+		CasdoorUser: casdoorUser,
+		Role:        auth.RolePending,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("签发待补认证令牌失败: %v", err)
+	}
+	return token
+}
+
+func decodeData(t *testing.T, response apiResponse) map[string]any {
+	t.Helper()
+	var data map[string]any
+	if err := json.Unmarshal(response.Data, &data); err != nil {
+		t.Fatalf("解析响应数据失败: %v", err)
+	}
+	return data
+}
+
+func rawCall(t *testing.T, router *gin.Engine, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(method, path, nil))
+	return recorder
+}
+
+func TestCampusLoginAcceptsRawURL(t *testing.T) {
+	env := newTestEnv(t)
+
+	status, response := call(t, env.router, http.MethodPost, "/api/auth/campus-login", map[string]string{
+		"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-good",
+	}, "")
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("回跳地址登录失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	if data["token"] == "" {
+		t.Fatal("登录响应缺少 token")
+	}
+}
+
+func TestCampusLoginRejectsForeignHostRawURL(t *testing.T) {
+	env := newTestEnv(t)
+
+	status, _ := call(t, env.router, http.MethodPost, "/api/auth/campus-login", map[string]string{
+		"rawUrl": "https://evil.example.com/index?ticket=ST-good",
+	}, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("非白名单域名应当被拒绝，实际状态码 %d", status)
+	}
+}
+
+func TestVerifyCASTicketBindsPendingSession(t *testing.T) {
+	env := newTestEnv(t)
+	token := pendingSession(t, env, "wechat_abc")
+
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", map[string]string{
+		"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-student",
+	}, token)
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("补认证失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	if data["token"] == "" || data["token"] == token {
+		t.Fatal("补认证应当返回新的会话令牌")
+	}
+	if data["casdoorSynced"] != true {
+		t.Fatalf("应当回写账号中心核验状态: %v", data["casdoorSynced"])
+	}
+	student, _ := data["student"].(map[string]any)
+	if student["studentId"] != "2026000002" {
+		t.Fatalf("学号错误: %v", student["studentId"])
+	}
+	if student["role"] != auth.RoleStudent {
+		t.Fatalf("角色错误: %v", student["role"])
+	}
+	if env.identity.markOf("wechat_abc") != "2026000002" {
+		t.Fatalf("账号中心回写内容错误: %q", env.identity.markOf("wechat_abc"))
+	}
+
+	// 新令牌应当可以访问用户中心，且不再是待补认证状态。
+	status, profile := call(t, env.router, http.MethodGet, "/api/user/profile", nil, data["token"].(string))
+	if status != http.StatusOK {
+		t.Fatalf("新令牌访问档案失败: %d", status)
+	}
+	profileData := decodeData(t, profile)
+	if profileData["pending"] != false {
+		t.Fatalf("补认证后不应处于待补认证状态: %v", profileData["pending"])
+	}
+}
+
+func TestVerifyCASTicketRejectsMismatchedStudent(t *testing.T) {
+	env := newTestEnv(t)
+	token, _ := login(t, env.router, "ST-good")
+
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", map[string]string{
+		"ticket":  "ST-student",
+		"service": "https://bkjw.njust.edu.cn/index",
+	}, token)
+	if status != http.StatusForbidden {
+		t.Fatalf("他人票据应当被拒绝，实际状态码 %d", status)
+	}
+	if response.Error == nil || response.Error.Code != codeForbidden {
+		t.Fatalf("错误码错误: %+v", response.Error)
+	}
+}
+
+func TestVerifyCASTicketRejectsReusedTicket(t *testing.T) {
+	env := newTestEnv(t)
+	token := pendingSession(t, env, "wechat_abc")
+
+	body := map[string]string{"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-student"}
+	if status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", body, token); status != http.StatusOK {
+		t.Fatalf("首次补认证失败: %d %+v", status, response.Error)
+	}
+
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", body, token)
+	if status != http.StatusConflict {
+		t.Fatalf("重复提交应当返回 409，实际状态码 %d", status)
+	}
+	if response.Error == nil || response.Error.Code != codeConflict {
+		t.Fatalf("错误码错误: %+v", response.Error)
+	}
+}
+
+func TestVerifyCASTicketRejectsOccupiedCasdoorAccount(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
+		StudentID:   "2026000001",
+		CasdoorUser: "wechat_abc",
+	}); err != nil {
+		t.Fatalf("预置绑定失败: %v", err)
+	}
+
+	token := pendingSession(t, env, "wechat_abc")
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", map[string]string{
+		"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-student",
+	}, token)
+	if status != http.StatusConflict {
+		t.Fatalf("账号已占用应当返回 409，实际状态码 %d", status)
+	}
+	if response.Error == nil || response.Error.Code != codeConflict {
+		t.Fatalf("错误码错误: %+v", response.Error)
+	}
+}
+
+func TestPendingSessionCannotSetPassword(t *testing.T) {
+	env := newTestEnv(t)
+	token := pendingSession(t, env, "wechat_abc")
+
+	status, response := call(t, env.router, http.MethodPost, "/api/user/set-password", map[string]string{
+		"password":        "abc12345",
+		"confirmPassword": "abc12345",
+	}, token)
+	if status != http.StatusForbidden {
+		t.Fatalf("待补认证会话应当被拒绝，实际状态码 %d", status)
+	}
+	if response.Error == nil || response.Error.Code != codeVerificationRequired {
+		t.Fatalf("错误码错误: %+v", response.Error)
+	}
+}
+
+func TestPendingProfileReportsPendingState(t *testing.T) {
+	env := newTestEnv(t)
+	token := pendingSession(t, env, "wechat_abc")
+
+	status, response := call(t, env.router, http.MethodGet, "/api/user/profile", nil, token)
+	if status != http.StatusOK {
+		t.Fatalf("读取档案失败: %d", status)
+	}
+	data := decodeData(t, response)
+	if data["pending"] != true {
+		t.Fatalf("应当返回待补认证状态: %v", data["pending"])
+	}
+	if data["student"] != nil {
+		t.Fatalf("待补认证会话不应返回学生档案: %v", data["student"])
+	}
+	if data["casdoorUser"] != "wechat_abc" {
+		t.Fatalf("账号中心账号错误: %v", data["casdoorUser"])
+	}
+}
+
+func TestEmailBindingUpgradesPendingSession(t *testing.T) {
+	env := newTestEnv(t)
+	token := pendingSession(t, env, "qq_def")
+
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/email/send", map[string]string{
+		"studentId": "2026000003",
+	}, token)
+	if status != http.StatusOK {
+		t.Fatalf("发送验证码失败: %d %+v", status, response.Error)
+	}
+
+	body := env.mailer.lastMessage().Body
+	code := sixDigits.FindString(body)
+	if code == "" {
+		t.Fatalf("邮件正文未包含验证码: %s", body)
+	}
+
+	status, response = call(t, env.router, http.MethodPost, "/api/verify/email/confirm", map[string]string{
+		"studentId": "2026000003",
+		"code":      code,
+	}, token)
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("确认验证码失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	if data["emailVerified"] != true {
+		t.Fatal("应当标记邮箱已验证")
+	}
+	newToken, _ := data["token"].(string)
+	if newToken == "" {
+		t.Fatal("补认证成功后应当返回新令牌")
+	}
+	if env.identity.markOf("qq_def") != "2026000003" {
+		t.Fatalf("账号中心回写内容错误: %q", env.identity.markOf("qq_def"))
+	}
+
+	status, profile := call(t, env.router, http.MethodGet, "/api/user/profile", nil, newToken)
+	if status != http.StatusOK {
+		t.Fatalf("新令牌访问档案失败: %d", status)
+	}
+	profileData := decodeData(t, profile)
+	if profileData["pending"] != false {
+		t.Fatal("邮箱补认证后不应处于待补认证状态")
+	}
+}
+
+func TestEmailSendRejectsForeignEmail(t *testing.T) {
+	env := newTestEnv(t)
+	token := pendingSession(t, env, "qq_def")
+
+	status, _ := call(t, env.router, http.MethodPost, "/api/verify/email/send", map[string]string{
+		"studentId": "2026000003",
+		"email":     "someone@example.com",
+	}, token)
+	if status != http.StatusBadRequest {
+		t.Fatalf("非教育邮箱应当被拒绝，实际状态码 %d", status)
+	}
+}
+
+func TestOAuthLoginURLReturnsAuthorizeURL(t *testing.T) {
+	env := newTestEnv(t)
+
+	status, response := call(t, env.router, http.MethodGet, "/api/auth/login-url", nil, "")
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("获取授权地址失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	authorizeURL, _ := data["authorizeUrl"].(string)
+	for _, fragment := range []string{
+		"https://auth2.example.com/login/oauth/authorize",
+		"client_id=client-id",
+		"redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fapi%2Fauth%2Fcallback",
+		"state=",
+	} {
+		if !strings.Contains(authorizeURL, fragment) {
+			t.Fatalf("授权地址缺少片段 %q: %s", fragment, authorizeURL)
+		}
+	}
+	if data["expiresIn"].(float64) <= 0 {
+		t.Fatalf("有效期错误: %v", data["expiresIn"])
+	}
+}
+
+func TestOAuthCallbackRejectsUnknownState(t *testing.T) {
+	env := newTestEnv(t)
+
+	recorder := rawCall(t, env.router, http.MethodGet, "/api/auth/callback?code=abc&state=unknown")
+	if recorder.Code != http.StatusFound {
+		t.Fatalf("应当重定向，实际状态码 %d", recorder.Code)
+	}
+	location := recorder.Header().Get("Location")
+	if !strings.Contains(location, "oauthError=") {
+		t.Fatalf("重定向地址应当带错误信息: %s", location)
+	}
+}
+
+func TestOAuthExchangeRejectsUnknownCode(t *testing.T) {
+	env := newTestEnv(t)
+
+	status, response := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", map[string]string{
+		"code": "not-exist",
+	}, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("未知换取码应当被拒绝，实际状态码 %d", status)
+	}
+	if response.Error == nil || response.Error.Code != codeInvalidRequest {
+		t.Fatalf("错误码错误: %+v", response.Error)
+	}
+}
+
+func TestOAuthExchangeIssuesBoundSession(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
+		StudentID:   "2026000001",
+		CasdoorUser: "wechat_abc",
+		Email:       "2026000001@njust.edu.cn",
+	}); err != nil {
+		t.Fatalf("预置绑定失败: %v", err)
+	}
+	env.handlers.cache.Set(codeCachePrefix+"code-bound", "wechat_abc", time.Minute)
+
+	status, response := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", map[string]string{
+		"code": "code-bound",
+	}, "")
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("换取登录态失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	if data["pending"] != false {
+		t.Fatalf("已绑定账号应当返回正式会话: %v", data["pending"])
+	}
+	student, _ := data["student"].(map[string]any)
+	if student["studentId"] != "2026000001" {
+		t.Fatalf("学号错误: %v", student["studentId"])
+	}
+}
+
+func TestOAuthExchangeIssuesPendingSession(t *testing.T) {
+	env := newTestEnv(t)
+	env.handlers.cache.Set(codeCachePrefix+"code-pending", "wechat_abc", time.Minute)
+
+	status, response := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", map[string]string{
+		"code": "code-pending",
+	}, "")
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("换取登录态失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	if data["pending"] != true {
+		t.Fatalf("未绑定账号应当返回待补认证会话: %v", data["pending"])
+	}
+	if data["student"] != nil {
+		t.Fatalf("未绑定账号不应返回学生档案: %v", data["student"])
+	}
+	if data["casdoorUser"] != "wechat_abc" {
+		t.Fatalf("账号中心账号错误: %v", data["casdoorUser"])
+	}
+}
+
+func TestOAuthExchangeFallsBackToStudentIDAccount(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
+		StudentID:   "2026000001",
+		CasdoorUser: "wechat_abc",
+	}); err != nil {
+		t.Fatalf("预置绑定失败: %v", err)
+	}
+	// 账号中心账号名与学号一致时，按学号回退查找档案。
+	env.handlers.cache.Set(codeCachePrefix+"code-fallback", "2026000001", time.Minute)
+
+	status, response := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", map[string]string{
+		"code": "code-fallback",
+	}, "")
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("换取登录态失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	if data["pending"] != false {
+		t.Fatalf("按学号回退应当得到正式会话: %v", data["pending"])
+	}
+}
+
+func TestOAuthExchangeCodeIsSingleUse(t *testing.T) {
+	env := newTestEnv(t)
+	env.handlers.cache.Set(codeCachePrefix+"code-once", "wechat_abc", time.Minute)
+
+	body := map[string]string{"code": "code-once"}
+	if status, response := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", body, ""); status != http.StatusOK {
+		t.Fatalf("首次换取失败: %d %+v", status, response.Error)
+	}
+
+	status, _ := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", body, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("一次性换取码不应重复使用，实际状态码 %d", status)
+	}
+}

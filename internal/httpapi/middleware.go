@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	contextStudentID = "studentID"
-	contextRole      = "role"
-	contextRequestID = "requestID"
+	contextStudentID   = "studentID"
+	contextRole        = "role"
+	contextCasdoorUser = "casdoorUser"
+	contextRequestID   = "requestID"
 )
 
 func requestIDMiddleware() gin.HandlerFunc {
@@ -101,6 +102,18 @@ func (h *Handlers) authRequired() gin.HandlerFunc {
 		}
 		c.Set(contextStudentID, claims.StudentID)
 		c.Set(contextRole, claims.Role)
+		c.Set(contextCasdoorUser, claims.CasdoorUser)
+		c.Next()
+	}
+}
+
+// studentRequired 要求会话已完成学号绑定，待补认证会话在此被拦截。
+func (h *Handlers) studentRequired() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetString(contextRole) == auth.RolePending || c.GetString(contextStudentID) == "" {
+			respondError(c, http.StatusForbidden, codeVerificationRequired, "请先完成学号认证")
+			return
+		}
 		c.Next()
 	}
 }

@@ -81,11 +81,6 @@ func newHandlers(
 	}
 }
 
-type campusLoginRequest struct {
-	Ticket  string `json:"ticket"`
-	Service string `json:"service"`
-}
-
 type studentView struct {
 	StudentID     string `json:"studentId"`
 	Email         string `json:"email"`
@@ -116,13 +111,18 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	var req campusLoginRequest
+	var req ticketInput
 	if err := bindJSON(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
 		return
 	}
 
-	service := strings.TrimSpace(req.Service)
+	ticket, service, err := req.resolve()
+	if err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
 	if _, err := cas.ValidateServiceURL(service, h.settings.AllowedCASHosts(ctx)); err != nil {
 		h.log.Warn("拒绝未授权的 service",
 			"service", service,
@@ -133,7 +133,7 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	result, err := h.cas.Validate(ctx, req.Ticket, service)
+	result, err := h.cas.Validate(ctx, ticket, service)
 	if err != nil {
 		if errors.Is(err, cas.ErrInvalidTicket) {
 			h.writeAudit(ctx, "campus_login_invalid_ticket", "", clientIP(c), "票据核销未通过")
@@ -151,7 +151,7 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	if err := h.store.ConsumeTicket(ctx, hashTicket(req.Ticket, service), studentID, service, clientIP(c)); err != nil {
+	if err := h.store.ConsumeTicket(ctx, hashTicket(ticket, service), studentID, service, clientIP(c)); err != nil {
 		if errors.Is(err, store.ErrTicketReused) {
 			respondError(c, http.StatusConflict, codeConflict, "该票据已被使用，请重新进入")
 			return
@@ -181,17 +181,15 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 
 	profile, _, err := h.store.UpsertProfile(ctx, studentID, result.StudentID, email, studentID)
 	if err != nil {
+		if errors.Is(err, store.ErrCasdoorUserBound) {
+			respondError(c, http.StatusConflict, codeConflict, "该账号中心账号已绑定其他学号")
+			return
+		}
 		h.internalError(c, "写入学生档案失败", err)
 		return
 	}
 
-	role := auth.RoleStudent
-	if h.isAdmin(studentID) {
-		role = auth.RoleAdmin
-	}
-
-	ttl := h.settings.SessionTTL(ctx)
-	token, expiresAt, err := h.tokens.Issue(studentID, role, ttl)
+	token, expiresAt, err := h.issueSession(ctx, studentID, studentID)
 	if err != nil {
 		h.internalError(c, "签发登录态失败", err)
 		return
@@ -202,8 +200,8 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		TokenType:        "Bearer",
 		ExpiresAt:        expiresAt.Format(time.RFC3339),
 		IsNewUser:        created,
-		Student:          h.studentView(profile, role),
-		AccountCenterURL: h.cfg.Casdoor.Endpoint + "/account",
+		Student:          h.studentView(profile, h.roleOf(studentID)),
+		AccountCenterURL: h.accountCenterURL(),
 	}
 
 	// 首次建号时手上存在刚生成的随机密码，顺带换取一次身份中心标准令牌。
@@ -232,9 +230,28 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 }
 
 // profile 返回当前登录学生的档案。
+// 待补认证会话没有学号，只返回账号中心账号与空档案标记。
 func (h *Handlers) profile(c *gin.Context) {
 	ctx := c.Request.Context()
 	studentID := c.GetString(contextStudentID)
+	casdoorUser := c.GetString(contextCasdoorUser)
+
+	if c.GetString(contextRole) == auth.RolePending || studentID == "" {
+		respondOK(c, map[string]any{
+			"pending":     true,
+			"student":     nil,
+			"casdoorUser": casdoorUser,
+			"account": map[string]string{
+				"centerUrl":   h.accountCenterURL(),
+				"casdoorUser": casdoorUser,
+			},
+			"bindings": map[string]bool{
+				"casBound":   false,
+				"emailBound": false,
+			},
+		})
+		return
+	}
 
 	record, err := h.store.GetProfile(ctx, studentID)
 	if err != nil {
@@ -246,10 +263,16 @@ func (h *Handlers) profile(c *gin.Context) {
 		return
 	}
 	respondOK(c, map[string]any{
-		"student": h.studentView(record, c.GetString(contextRole)),
+		"pending":     false,
+		"student":     h.studentView(record, h.roleOf(studentID)),
+		"casdoorUser": record.CasdoorUser,
 		"account": map[string]string{
-			"centerUrl":   h.cfg.Casdoor.Endpoint + "/account",
+			"centerUrl":   h.accountCenterURL(),
 			"casdoorUser": record.CasdoorUser,
+		},
+		"bindings": map[string]bool{
+			"casBound":   record.CASAccount != "",
+			"emailBound": record.EmailVerified,
 		},
 	})
 }
@@ -301,16 +324,44 @@ func (h *Handlers) setPassword(c *gin.Context) {
 }
 
 type sendCodeRequest struct {
-	Email string `json:"email"`
+	StudentID string `json:"studentId"`
+	Email     string `json:"email"`
+}
+
+// resolveTargetStudent 解析本次操作针对的学号。
+// 待补认证会话没有学号，必须由请求体提供；已绑定会话以令牌中的学号为准。
+func (h *Handlers) resolveTargetStudent(c *gin.Context, bodyStudentID string) (string, bool, error) {
+	sessionStudentID := c.GetString(contextStudentID)
+	candidate := strings.TrimSpace(bodyStudentID)
+
+	if c.GetString(contextRole) == auth.RolePending || sessionStudentID == "" {
+		if candidate == "" {
+			return "", true, errors.New("待补认证会话需要提供学号")
+		}
+		if !studentIDPattern.MatchString(candidate) {
+			return "", true, errors.New("学号格式不正确")
+		}
+		return candidate, true, nil
+	}
+
+	if candidate != "" && candidate != sessionStudentID {
+		return "", false, errors.New("学号与当前登录账号不一致")
+	}
+	return sessionStudentID, false, nil
 }
 
 // sendEmailCode 向学生教育邮箱发送验证码。
 func (h *Handlers) sendEmailCode(c *gin.Context) {
 	ctx := c.Request.Context()
-	studentID := c.GetString(contextStudentID)
 
 	var req sendCodeRequest
 	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
+	studentID, _, err := h.resolveTargetStudent(c, req.StudentID)
+	if err != nil {
 		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
 		return
 	}
@@ -377,13 +428,24 @@ func (h *Handlers) sendEmailCode(c *gin.Context) {
 }
 
 type confirmCodeRequest struct {
-	Code string `json:"code"`
+	Code      string `json:"code"`
+	StudentID string `json:"studentId"`
 }
 
-// confirmEmailCode 校验验证码并标记邮箱已验证。
+type confirmEmailResponse struct {
+	EmailVerified bool         `json:"emailVerified"`
+	Email         string       `json:"email"`
+	CasdoorSynced bool         `json:"casdoorSynced"`
+	Token         string       `json:"token,omitempty"`
+	TokenType     string       `json:"tokenType,omitempty"`
+	ExpiresAt     string       `json:"expiresAt,omitempty"`
+	Student       *studentView `json:"student,omitempty"`
+}
+
+// confirmEmailCode 校验验证码并完成邮箱核验。
+// 待补认证会话在校验通过后建立学号绑定，并返回升级后的会话令牌。
 func (h *Handlers) confirmEmailCode(c *gin.Context) {
 	ctx := c.Request.Context()
-	studentID := c.GetString(contextStudentID)
 
 	var req confirmCodeRequest
 	if err := bindJSON(c, &req); err != nil {
@@ -393,6 +455,12 @@ func (h *Handlers) confirmEmailCode(c *gin.Context) {
 	code := strings.TrimSpace(req.Code)
 	if len(code) != 6 || !isDigits(code) {
 		respondError(c, http.StatusBadRequest, codeInvalidRequest, "验证码为 6 位数字")
+		return
+	}
+
+	studentID, pending, err := h.resolveTargetStudent(c, req.StudentID)
+	if err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
 		return
 	}
 
@@ -439,15 +507,64 @@ func (h *Handlers) confirmEmailCode(c *gin.Context) {
 		return
 	}
 
-	if err := h.store.MarkEmailVerified(ctx, studentID, record.Email); err != nil {
-		h.internalError(c, "更新邮箱验证状态失败", err)
+	casdoorUser := c.GetString(contextCasdoorUser)
+	if casdoorUser == "" {
+		casdoorUser = studentID
+	}
+
+	if !pending {
+		if err := h.store.MarkEmailVerified(ctx, studentID, record.Email); err != nil {
+			h.internalError(c, "更新邮箱验证状态失败", err)
+			return
+		}
+		synced := h.markVerified(ctx, casdoorUser, studentID)
+		h.writeAudit(ctx, "email_verified", studentID, clientIP(c), "email="+maskEmail(record.Email))
+		respondOK(c, confirmEmailResponse{
+			EmailVerified: true,
+			Email:         maskEmail(record.Email),
+			CasdoorSynced: synced,
+		})
 		return
 	}
 
-	h.writeAudit(ctx, "email_verified", studentID, clientIP(c), "email="+maskEmail(record.Email))
-	respondOK(c, map[string]any{
-		"emailVerified": true,
-		"email":         maskEmail(record.Email),
+	if c.GetString(contextCasdoorUser) == "" {
+		respondError(c, http.StatusUnauthorized, codeUnauthorized, "登录状态已失效，请重新登录")
+		return
+	}
+
+	profile, _, err := h.store.BindStudentIdentity(ctx, store.BindingInput{
+		StudentID:     studentID,
+		CasdoorUser:   casdoorUser,
+		Email:         record.Email,
+		EmailVerified: true,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrCasdoorUserBound) {
+			h.writeAudit(ctx, "email_bind_conflict", studentID, clientIP(c), "casdoor_user="+casdoorUser)
+			respondError(c, http.StatusConflict, codeConflict, "该账号中心账号已绑定其他学号")
+			return
+		}
+		h.internalError(c, "写入学号绑定失败", err)
+		return
+	}
+
+	synced := h.markVerified(ctx, casdoorUser, studentID)
+	token, expiresAt, err := h.issueSession(ctx, studentID, casdoorUser)
+	if err != nil {
+		h.internalError(c, "签发登录态失败", err)
+		return
+	}
+
+	view := h.studentView(profile, h.roleOf(studentID))
+	h.writeAudit(ctx, "email_bound", studentID, clientIP(c), "email="+maskEmail(record.Email))
+	respondOK(c, confirmEmailResponse{
+		EmailVerified: true,
+		Email:         maskEmail(record.Email),
+		CasdoorSynced: synced,
+		Token:         token,
+		TokenType:     "Bearer",
+		ExpiresAt:     expiresAt.Format(time.RFC3339),
+		Student:       &view,
 	})
 }
 

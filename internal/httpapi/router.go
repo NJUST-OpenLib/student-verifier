@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"time"
@@ -26,10 +27,18 @@ type Deps struct {
 	Mailer   Mailer
 	CAS      *cas.Validator
 	Version  string
+	// Assets 是内嵌前端资源，为空时根路径返回服务标识 JSON。
+	Assets fs.FS
 }
 
 // NewRouter 组装中间件与路由表。
 func NewRouter(deps Deps) *gin.Engine {
+	engine, _ := newEngine(deps)
+	return engine
+}
+
+// newEngine 返回路由引擎与处理器实例，处理器实例供测试注入一次性状态。
+func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 	gin.SetMode(gin.ReleaseMode)
 
 	engine := gin.New()
@@ -57,18 +66,26 @@ func NewRouter(deps Deps) *gin.Engine {
 	)
 
 	engine.GET("/healthz", handlers.healthz(deps.Version))
-	engine.GET("/", handlers.index(deps.Version))
+	if deps.Assets != nil {
+		engine.GET("/", handlers.indexPage(deps.Assets))
+	} else {
+		engine.GET("/", handlers.index(deps.Version))
+	}
 
 	api := engine.Group("/api")
 	api.POST("/auth/campus-login", handlers.campusLogin)
+	api.GET("/auth/login-url", handlers.loginURL)
+	api.GET("/auth/callback", handlers.oauthCallback)
+	api.POST("/auth/oauth-exchange", handlers.oauthExchange)
 
 	user := api.Group("/user", handlers.authRequired())
 	user.GET("/profile", handlers.profile)
-	user.POST("/set-password", handlers.setPassword)
+	user.POST("/set-password", handlers.studentRequired(), handlers.setPassword)
 
-	verify := api.Group("/verify/email", handlers.authRequired())
-	verify.POST("/send", handlers.sendEmailCode)
-	verify.POST("/confirm", handlers.confirmEmailCode)
+	verify := api.Group("/verify", handlers.authRequired())
+	verify.POST("/cas/ticket", handlers.verifyCASTicket)
+	verify.POST("/email/send", handlers.sendEmailCode)
+	verify.POST("/email/confirm", handlers.confirmEmailCode)
 
 	admin := api.Group("/admin", handlers.authRequired(), handlers.adminRequired())
 	admin.GET("/settings", handlers.listSettings)
@@ -81,7 +98,7 @@ func NewRouter(deps Deps) *gin.Engine {
 		respondError(c, http.StatusNotFound, codeNotFound, "接口不存在")
 	})
 
-	return engine
+	return engine, handlers
 }
 
 // healthz 返回服务与数据库连通状态，供探活与负载均衡使用。
