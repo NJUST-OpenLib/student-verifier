@@ -63,6 +63,28 @@ func TestCampusLoginAcceptsRawURL(t *testing.T) {
 	}
 }
 
+// 档案接口需回报微信与 QQ 的绑定状态，供前端徽标展示。
+func TestProfileReportsSocialBindings(t *testing.T) {
+	env := newTestEnv(t)
+	env.identity.wechat[testAdminID] = "wx-openid"
+
+	token, _ := login(t, env.router, "ST-good")
+
+	status, response := call(t, env.router, http.MethodGet, "/api/user/profile", nil, token)
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("读取档案失败: %d %+v", status, response.Error)
+	}
+
+	data := decodeData(t, response)
+	bindings, _ := data["bindings"].(map[string]any)
+	if bindings["wechatBound"] != true {
+		t.Fatalf("微信绑定状态错误: %+v", bindings)
+	}
+	if bindings["qqBound"] != false {
+		t.Fatalf("QQ 未绑定时应为 false: %+v", bindings)
+	}
+}
+
 func TestCampusLoginRejectsForeignHostRawURL(t *testing.T) {
 	env := newTestEnv(t)
 

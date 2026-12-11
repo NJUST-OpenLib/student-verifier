@@ -186,6 +186,8 @@ func (p *CasdoorProvider) ExchangeCode(ctx context.Context, code string) (*Accou
 	account.Email = user.Email
 	account.Tag = user.Tag
 	account.Properties = user.Properties
+	account.WeChat = user.WeChat
+	account.QQ = user.QQ
 	return account, nil
 }
 
@@ -210,6 +212,8 @@ func (p *CasdoorProvider) Profile(ctx context.Context, casdoorUser string) (*Acc
 		Email:       user.Email,
 		Tag:         user.Tag,
 		Properties:  user.Properties,
+		WeChat:      user.WeChat,
+		QQ:          user.QQ,
 	}, nil
 }
 

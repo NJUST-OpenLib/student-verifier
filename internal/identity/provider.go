@@ -44,6 +44,9 @@ type Account struct {
 	Email       string
 	Tag         string
 	Properties  map[string]string
+	// WeChat 与 QQ 记录账号中心侧的社交绑定标识，为空表示未绑定。
+	WeChat string
+	QQ     string
 }
 
 // HasCustomPassword 判断账号是否已经设置过自定义密码。

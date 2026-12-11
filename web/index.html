@@ -230,6 +230,7 @@
                   <p class="text-sm text-gray-900">{{ badge.name }}</p>
                 </div>
                 <p class="text-xs mt-1" :class="badge.ok ? 'text-green-700' : 'text-gray-500'">{{ badge.text }}</p>
+                <p v-if="badge.extra" class="text-xs mt-0.5 text-gray-500 break-any">{{ badge.extra }}</p>
               </div>
             </div>
 
@@ -360,6 +361,25 @@
                 class="mt-3 rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
                 {{ password.busy ? '提交中' : '设置站内密码' }}
               </button>
+            </div>
+
+            <div class="mt-4 pt-4 border-t border-gray-100">
+              <div class="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  @click="openAccountCenter"
+                  :disabled="!account.centerUrl"
+                  class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                  绑定微信
+                </button>
+                <button
+                  type="button"
+                  @click="openAccountCenter"
+                  :disabled="!account.centerUrl"
+                  class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                  绑定 QQ
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1552,9 +1572,16 @@
           {
             name: '梨课程用户中心',
             ok: !!account.value.casdoorUser,
-            text: account.value.casdoorUser ? '已关联梨课程用户中心' : '未关联梨课程用户中心'
+            text: account.value.casdoorUser ? '已关联梨课程用户中心' : '未关联梨课程用户中心',
+            extra: socialLine.value
           }
         ];
+      });
+
+      // 社交绑定状态取自账号中心，未绑定时明确写未绑定，避免留空被误读。
+      var socialLine = computed(function () {
+        var list = bindings.value;
+        return '微信 ' + (list.wechatBound ? '已绑定' : '未绑定') + '  QQ ' + (list.qqBound ? '已绑定' : '未绑定');
       });
 
       var headerIdentity = computed(function () {
@@ -1638,6 +1665,7 @@
         avatarText: avatarText,
         roleLabel: roleLabel,
         badges: badges,
+        socialLine: socialLine,
         headerIdentity: headerIdentity,
         casdoorUserLine: casdoorUserLine,
         audits: audits,

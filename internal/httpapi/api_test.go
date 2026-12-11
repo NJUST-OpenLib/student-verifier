@@ -38,6 +38,8 @@ type fakeIdentity struct {
 	accounts     map[string]string
 	displayNames map[string]string
 	customPwd    map[string]bool
+	wechat       map[string]string
+	qq           map[string]string
 	profileErr   error
 	fail         bool
 }
@@ -51,6 +53,8 @@ func newFakeIdentity() *fakeIdentity {
 		accounts:     make(map[string]string),
 		displayNames: make(map[string]string),
 		customPwd:    make(map[string]bool),
+		wechat:       make(map[string]string),
+		qq:           make(map[string]string),
 	}
 }
 
@@ -141,6 +145,8 @@ func (f *fakeIdentity) Profile(_ context.Context, casdoorUser string) (*identity
 		Name:        casdoorUser,
 		DisplayName: f.displayNames[casdoorUser],
 		AvatarURL:   "https://cdn.example.com/" + casdoorUser + ".png",
+		WeChat:      f.wechat[casdoorUser],
+		QQ:          f.qq[casdoorUser],
 		Properties: map[string]string{
 			"has_custom_password": boolText(f.customPwd[casdoorUser]),
 		},

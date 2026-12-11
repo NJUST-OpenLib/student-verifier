@@ -266,6 +266,8 @@ func (h *Handlers) profile(c *gin.Context) {
 	if account == "" {
 		account = record.CasdoorUser
 	}
+	// 社交绑定状态以账号中心为准，读取失败时按未绑定展示。
+	snapshot := h.accountSnapshot(c, account)
 	respondOK(c, map[string]any{
 		"pending":     false,
 		"student":     h.studentView(record, h.roleOf(studentID)),
@@ -274,6 +276,8 @@ func (h *Handlers) profile(c *gin.Context) {
 		"bindings": map[string]bool{
 			"schoolBound": record.SchoolAccount != "",
 			"emailBound":  record.EmailVerified,
+			"wechatBound": snapshot != nil && snapshot.WeChat != "",
+			"qqBound":     snapshot != nil && snapshot.QQ != "",
 		},
 	})
 }
