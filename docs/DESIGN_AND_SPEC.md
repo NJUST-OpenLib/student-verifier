@@ -3,7 +3,7 @@
 > **版本**：v2.2（以实现为准的修订版）
 > **目标域名**：`https://verify.njust.store`
 > **上游身份中心**：`https://auth2.njust.store`（Casdoor）
-> **学校统一身份认证**：`https://ids.njust.edu.cn/authserver`（金智学校系统 3.0）
+> **学校统一身份认证**：`https://ids.njust.edu.cn/authserver`（金智学校系统（CAS 3.0 协议））
 > **交付形态**：单个 Go 二进制文件，内嵌 HTML 前端，使用纯 Go SQLite 驱动，无外部运行时依赖
 
 本文件描述当前已交付代码的实际形态。与初版 v2.0 的差异集中记录在附录 A。
@@ -119,7 +119,7 @@ student-verifier/
 │   │   ├── profile.go              学生档案、票据核销、学号绑定
 │   │   ├── verification.go         邮箱验证码
 │   │   └── audit.go                审计日志
-│   ├── cas/client.go               学校系统 3.0 票据核销，JSON 与 XML 双格式解析
+│   ├── cas/client.go               学校系统（CAS 3.0 协议） 票据核销，JSON 与 XML 双格式解析
 │   ├── identity/
 │   │   ├── provider.go             身份中心接口与可选能力接口
 │   │   └── casdoor.go              Casdoor 实现：建号、设密、换票、OAuth 换取、属性回写
@@ -683,7 +683,7 @@ PRAGMA foreign_keys = ON;
 | `CASDOOR_APPLICATION_NAME` | 是 | 应用名 |
 | `CASDOOR_CERTIFICATE` | 是 | 账号中心证书 PEM，用于本地校验访问令牌签名，启动时校验可解析 |
 
-运行期初始值（首次启动写入 `system_settings`，之后由后台维护）：`CAS_BASE_URL`、`ALLOWED_CAS_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`。
+运行期初始值（首次启动写入 `system_settings`，之后由后台维护）：`SCHOOL_AUTH_BASE_URL`、`ALLOWED_SCHOOL_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`。
 
 ---
 

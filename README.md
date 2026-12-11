@@ -53,8 +53,8 @@ go build -o bin/student-verifier.exe .
 
 | 键 | 含义 | 默认值 |
 | --- | --- | --- |
-| cas.base_url | 统一身份认证服务地址 | .env 的 CAS_BASE_URL |
-| cas.allowed_hosts | 允许核销票据的 service 域名 | .env 的 ALLOWED_CAS_HOSTS |
+| cas.base_url | 统一身份认证服务地址 | .env 的 SCHOOL_AUTH_BASE_URL |
+| cas.allowed_hosts | 允许核销票据的 service 域名 | .env 的 ALLOWED_SCHOOL_HOSTS |
 | email.allowed_suffix | 教育邮箱后缀 | .env 的 ALLOWED_EMAIL_SUFFIX |
 | auth.email_code_ttl_minutes | 验证码有效期 | 10 |
 | auth.email_code_max_attempts | 验证码最大校验次数 | 5 |

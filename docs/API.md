@@ -972,8 +972,8 @@ Authorization: Bearer <token>
 
 | 配置键 | 默认值 | 来源 |
 |---|---|---|
-| `cas.base_url` | `https://ids.njust.edu.cn/authserver` | `CAS_BASE_URL` |
-| `cas.allowed_hosts` | `bkjw.njust.edu.cn,ehall2.njust.edu.cn` | `ALLOWED_CAS_HOSTS` |
+| `cas.base_url` | `https://ids.njust.edu.cn/authserver` | `SCHOOL_AUTH_BASE_URL`（旧名 `CAS_BASE_URL`） |
+| `cas.allowed_hosts` | `bkjw.njust.edu.cn,ehall2.njust.edu.cn` | `ALLOWED_SCHOOL_HOSTS`（旧名 `ALLOWED_CAS_HOSTS`） |
 | `email.allowed_suffix` | `@njust.edu.cn` | `ALLOWED_EMAIL_SUFFIX` |
 | `smtp.host` | 空 | `SMTP_HOST` |
 | `smtp.port` | `465` | `SMTP_PORT` |
