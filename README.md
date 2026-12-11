@@ -15,7 +15,7 @@ internal/settings           system_settings 读写、校验、缓存与热更新
 internal/cas                CAS p3/serviceValidate 票据核销与 service 白名单
 internal/identity           Casdoor 账号创建、密码设置、OAuth 换取与属性回写
 internal/auth               HS256 会话令牌签发与校验
-internal/store              票据、档案、绑定、验证码、审计的数据访问
+internal/store              票据、档案、绑定、设备、验证码、审计的数据访问
 internal/mail               SMTP 发信，含 Mock 模式
 internal/httpapi            路由、中间件、处理器、统一响应
 web/index.html              Vue 3 单页前端，经 go:embed 内嵌进二进制
@@ -85,6 +85,9 @@ go build -o bin/student-verifier.exe .
 | POST | /api/user/nickname | 登录 | 修改昵称并写回账号中心 |
 | GET | /api/user/login-history | 登录 | 读取最近 10 条登录与认证记录 |
 | POST | /api/user/set-password | 学生 | 免旧密码设置站内密码 |
+| GET | /api/user/devices | 学生 | 读取当前学生登记的设备列表 |
+| POST | /api/user/devices | 学生 | 登记或更新一台设备 |
+| DELETE | /api/user/devices/:id | 学生 | 删除一台设备记录 |
 | POST | /api/verify/cas/ticket | 登录 | 提交票据补认证，绑定学号 |
 | POST | /api/verify/email/send | 登录 | 向本人教育邮箱发送验证码 |
 | POST | /api/verify/email/confirm | 登录 | 校验验证码，绑定学号或标记邮箱已验证 |
@@ -113,6 +116,8 @@ POST /api/auth/campus-login
 成功响应包含 `token`、`expiresAt`、`isNewUser`、`student.studentId`、`student.email`、`student.role`、`accountCenterUrl`。
 
 首次静默建号时，服务端会用刚生成的随机初始密码向 Casdoor 换取一次标准令牌，成功则在响应中附加 `casdoorAccessToken`、`casdoorTokenType`、`casdoorExpiresIn`。换取失败只记录告警，登录照常成功。该初始密码只在本次请求的内存中存在，不写库、不写日志。
+
+直登请求还可携带可选设备字段 `deviceId`、`deviceName`、`platform`、`appVersion`，登录成功后按 `(学号, deviceId)` 登记一台设备，供账号中心展示。设备记录不是认证因子，也不承担会话吊销职责；登记失败只记录告警，不影响登录结果。`deviceId` 需为 8 到 128 个安全字符（字母、数字与 `.` `_` `:` `-`），展示字段落库前按长度截断。字段级约束见 `docs/API.md` 第 4.1 节。
 
 ### 4.1 账号中心登录与补认证
 
@@ -179,3 +184,4 @@ curl -s http://localhost:8080/api/user/profile -H "Authorization: Bearer <token>
 7. Mock 发信只写日志，接口不回显验证码，避免开关被误开时形成任意学号的验证码泄露。
 8. SMTP 只支持 465 隐式 TLS 与 STARTTLS 升级，不提供明文发信。
 9. OAuth 授权状态与一次性换取码有效期分别为 600 秒与 60 秒，均一次性消费；令牌不进入跳转地址。
+10. 设备登记仅用于账号中心展示与问题排查，不是认证因子，不承担会话吊销职责；设备标识只接受 8 到 128 位安全字符，名称、平台与版本落库前按长度截断。

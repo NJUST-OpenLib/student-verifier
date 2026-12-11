@@ -63,9 +63,9 @@ Authorization: Bearer <token>
 |---|---|---|
 | `student` | 校园票据核销、邮箱验证绑定 | 全部用户接口，不含管理接口 |
 | `admin` | 学号出现在 `.env` 的 `ADMIN_STUDENT_IDS` | 用户接口与全部管理接口 |
-| `pending` | 账号中心登录但尚未绑定学号 | 仅 `GET /api/user/profile` 与 `/api/verify/*` |
+| `pending` | 账号中心登录但尚未绑定学号 | 仅 `GET /api/user/profile` 与 `/api/verify/*`；用户设备接口同样返回 403 |
 
-待补认证会话调用 `POST /api/user/set-password` 返回 403 与 `verification_required`。
+待补认证会话调用 `POST /api/user/set-password`、`GET/POST/DELETE /api/user/devices` 均返回 403 与 `verification_required`。
 
 ### 1.4 请求约定
 
@@ -92,7 +92,7 @@ Authorization: Bearer <token>
 | `unauthorized` | 401 | 缺少令牌、令牌无效、校园票据核销未通过 |
 | `forbidden` | 403 | 角色不足，例如学生访问管理接口、票据学号与当前账号不一致 |
 | `verification_required` | 403 | 会话尚未绑定学号，需要先补认证 |
-| `not_found` | 404 | 路由不存在，或学生档案不存在 |
+| `not_found` | 404 | 路由不存在，学生档案不存在，设备记录不存在或不属于当前学号 |
 | `conflict` | 409 | 票据重复使用、账号中心账号已绑定其他学号 |
 | `rate_limited` | 429 | 触发限流或发送冷却 |
 | `internal_error` | 500 | 服务内部错误 |
@@ -124,6 +124,9 @@ Authorization: Bearer <token>
 | POST | `/api/user/nickname` | Bearer | 修改昵称并写回账号中心 |
 | GET | `/api/user/login-history` | Bearer | 读取最近登录记录 |
 | POST | `/api/user/set-password` | Bearer，需已绑定学号 | 设置站内密码 |
+| GET | `/api/user/devices` | Bearer，需已绑定学号 | 读取当前学生登记的设备列表 |
+| POST | `/api/user/devices` | Bearer，需已绑定学号 | 登记或更新一台设备 |
+| DELETE | `/api/user/devices/:id` | Bearer，需已绑定学号 | 删除一台设备记录 |
 | POST | `/api/verify/cas/ticket` | Bearer | 用校园票据补认证 |
 | POST | `/api/verify/email/send` | Bearer | 发送教育邮箱验证码 |
 | POST | `/api/verify/email/confirm` | Bearer | 校验验证码并完成绑定 |
@@ -202,8 +205,14 @@ Authorization: Bearer <token>
 | `service` | string | 条件必填 | 最长 2048 字符，主机名必须命中 `cas.allowed_hosts` |
 | `rawUrl` | string | 条件必填 | 最长 4096 字符，必须是 http 或 https 绝对地址，不得包含用户信息 |
 | `raw_url` | string | 条件必填 | 同 `rawUrl` |
+| `deviceId` | string | 否 | 设备标识，8 到 128 个字符，只允许字母、数字与 `.` `_` `:` `-` |
+| `deviceName` | string | 否 | 设备名称，最长 64 个字符，超出部分截断 |
+| `platform` | string | 否 | 平台标识，最长 32 个字符，超出部分截断 |
+| `appVersion` | string | 否 | 应用版本，最长 32 个字符，超出部分截断 |
 
 `service` 的主机名必须出现在运行期配置 `cas.allowed_hosts` 中，否则返回 400，用于防止开放重定向。
+
+`deviceId`、`deviceName`、`platform`、`appVersion` 是可选设备登记字段，只由移动端或其他客户端在持有设备标识时上报。未提供 `deviceId` 时本次登录不登记设备；提供时登录成功后按 `(学号, deviceId)` 新增或更新一条设备记录，同时刷新 `lastSeenAt`。设备登记仅用于账号中心展示与问题排查，**不是认证因子，也不承担会话吊销职责**；登记写入失败只记录告警日志，不影响登录结果。`deviceId` 格式非法时返回 400。
 
 成功响应 `200`：
 
@@ -235,7 +244,7 @@ Authorization: Bearer <token>
 
 | 状态码 | `code` | 触发条件 |
 |---|---|---|
-| 400 | `invalid_request` | 请求体格式错误、缺少 ticket 或 service、service 非白名单、ticket 与回跳地址冲突、学号格式不正确 |
+| 400 | `invalid_request` | 请求体格式错误、缺少 ticket 或 service、service 非白名单、ticket 与回跳地址冲突、学号格式不正确、deviceId 格式不正确 |
 | 401 | `unauthorized` | 校园票据无效或已使用 |
 | 409 | `conflict` | 该票据已被使用 |
 | 429 | `rate_limited` | 同一 IP 每分钟超过 30 次 |
@@ -512,6 +521,103 @@ Authorization: Bearer <token>
 ```
 
 失败响应：400 `invalid_request`（两次输入不一致、长度、字符类型、含空白、与学号相同）、401 `unauthorized`、403 `verification_required`（待补认证会话）、429 `rate_limited`、502 `upstream_failed`（账号中心不可用）。
+
+### 5.5 GET /api/user/devices
+
+读取当前学号登记的设备列表，按 `lastSeenAt` 倒序。需要已绑定学号的会话，待补认证会话返回 403。
+
+成功响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "items": [
+      {
+        "id": "9f2c4a1e8b7d4c6f9a0b1c2d3e4f5a6b",
+        "deviceId": "campus-device-0001",
+        "deviceName": "Xiaomi 14",
+        "platform": "android",
+        "appVersion": "2.1.0",
+        "createdAt": "2026-12-10T16:00:00Z",
+        "lastSeenAt": "2026-12-11T02:30:00Z"
+      }
+    ]
+  }
+}
+```
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `id` | string | 设备记录标识，服务端生成，删除时使用 |
+| `deviceId` | string | 客户端生成的设备标识，同一设备重复上报时保持不变 |
+| `deviceName` | string | 设备名称，最长 64 个字符 |
+| `platform` | string | 平台标识，最长 32 个字符 |
+| `appVersion` | string | 应用版本，最长 32 个字符 |
+| `createdAt` | string | 首次登记时间，RFC3339 |
+| `lastSeenAt` | string | 最近上报时间，RFC3339 |
+
+空结果返回 `{"ok":true,"data":{"items":[]}}`，不返回 404。设备记录只用于展示与排查，不是认证因子，删除设备不会使任何登录态失效。
+
+失败响应：401 `unauthorized`（缺少或无效令牌）、403 `verification_required`（待补认证会话）、500 `internal_error`。
+
+### 5.6 POST /api/user/devices
+
+登记或更新当前学号的一台设备，按 `(学号, deviceId)` 幂等：同一设备重复上报只更新展示字段与 `lastSeenAt`，记录 `id` 与 `createdAt` 保持不变。
+
+| 字段 | 类型 | 必填 | 约束 |
+|---|---|---|---|
+| `deviceId` | string | 是 | 8 到 128 个字符，只允许字母、数字与 `.` `_` `:` `-` |
+| `deviceName` | string | 否 | 最长 64 个字符，超出部分截断 |
+| `platform` | string | 否 | 最长 32 个字符，超出部分截断 |
+| `appVersion` | string | 否 | 最长 32 个字符，超出部分截断 |
+
+```json
+{
+  "deviceId": "campus-device-0001",
+  "deviceName": "Xiaomi 14",
+  "platform": "android",
+  "appVersion": "2.1.0"
+}
+```
+
+成功响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "device": {
+      "id": "9f2c4a1e8b7d4c6f9a0b1c2d3e4f5a6b",
+      "deviceId": "campus-device-0001",
+      "deviceName": "Xiaomi 14",
+      "platform": "android",
+      "appVersion": "2.1.0",
+      "createdAt": "2026-12-10T16:00:00Z",
+      "lastSeenAt": "2026-12-11T02:30:00Z"
+    }
+  }
+}
+```
+
+失败响应：400 `invalid_request`（缺少 deviceId、长度或字符集非法）、401 `unauthorized`、403 `verification_required`（待补认证会话）、500 `internal_error`。
+
+### 5.7 DELETE /api/user/devices/:id
+
+删除当前学号名下的一台设备记录。路径参数 `id` 是设备记录标识，不是 `deviceId`。只能删除本人的设备，删除他人或不存在的记录均返回 404。
+
+成功响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "deleted": true
+  }
+}
+```
+
+失败响应：401 `unauthorized`、403 `verification_required`（待补认证会话）、404 `not_found`（记录不存在或不属于当前学号）、500 `internal_error`。
 
 ## 6. 补认证接口
 

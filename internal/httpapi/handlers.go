@@ -111,8 +111,15 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	var req ticketInput
+	var req campusLoginInput
 	if err := bindJSON(c, &req); err != nil {
+		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
+		return
+	}
+
+	// 设备字段是可选登记信息，先做格式校验，避免非法数据进入设备表。
+	device, err := req.optionalDevice()
+	if err != nil {
 		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
 		return
 	}
@@ -188,6 +195,9 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		h.internalError(c, "写入学生档案失败", err)
 		return
 	}
+
+	// 档案写入成功后登记本次登录设备；失败只告警，不影响登录结果。
+	h.registerDevice(ctx, c, studentID, device)
 
 	token, expiresAt, err := h.issueSession(ctx, studentID, studentID)
 	if err != nil {

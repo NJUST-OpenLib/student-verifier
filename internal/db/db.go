@@ -113,6 +113,29 @@ var migrations = []struct {
 			   ON student_profiles(casdoor_user) WHERE casdoor_user <> ''`,
 		},
 	},
+	{
+		version: 3,
+		name:    "学生设备登记",
+		// 设备登记只用于账号中心展示与辅助排查，不是认证因子，
+		// 也不承担会话吊销职责。同一学生对同一设备只保留一条记录，
+		// 重复上报时更新最后活跃时间与展示字段。
+		stmts: []string{
+			`CREATE TABLE IF NOT EXISTS student_devices (
+				id           TEXT PRIMARY KEY,
+				student_id   TEXT NOT NULL,
+				device_id    TEXT NOT NULL,
+				device_name  TEXT NOT NULL DEFAULT '',
+				platform     TEXT NOT NULL DEFAULT '',
+				app_version  TEXT NOT NULL DEFAULT '',
+				created_at   TEXT NOT NULL,
+				last_seen_at TEXT NOT NULL,
+				FOREIGN KEY (student_id) REFERENCES student_profiles(student_id) ON DELETE CASCADE,
+				UNIQUE (student_id, device_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_student_devices_student_last_seen
+			   ON student_devices(student_id, last_seen_at DESC)`,
+		},
+	},
 }
 
 // Migrate 按版本号顺序执行建表语句，已执行的版本会跳过。

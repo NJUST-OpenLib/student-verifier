@@ -83,6 +83,9 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 	user.POST("/nickname", handlers.updateNickname)
 	user.GET("/login-history", handlers.loginHistory)
 	user.POST("/set-password", handlers.studentRequired(), handlers.setPassword)
+	user.GET("/devices", handlers.studentRequired(), handlers.listDevices)
+	user.POST("/devices", handlers.studentRequired(), handlers.upsertDevice)
+	user.DELETE("/devices/:id", handlers.studentRequired(), handlers.deleteDevice)
 
 	verify := api.Group("/verify", handlers.authRequired())
 	verify.POST("/cas/ticket", handlers.verifyCASTicket)

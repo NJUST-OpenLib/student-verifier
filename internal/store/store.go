@@ -21,6 +21,7 @@ var (
 	ErrCodeNotFound     = errors.New("验证码不存在或已失效")
 	ErrCodeConsumed     = errors.New("验证码已使用")
 	ErrCasdoorUserBound = errors.New("该账号中心账号已绑定其他学号")
+	ErrDeviceNotFound   = errors.New("设备记录不存在")
 )
 
 // Store 封装全部数据访问逻辑。
