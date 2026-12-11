@@ -3,7 +3,7 @@
 > **版本**：v2.2（以实现为准的修订版）
 > **目标域名**：`https://verify.njust.store`
 > **上游身份中心**：`https://auth2.njust.store`（Casdoor）
-> **学校统一身份认证**：`https://ids.njust.edu.cn/authserver`（金智学校系统（CAS 3.0 协议））
+> **学校统一身份认证**：`https://ids.njust.edu.cn/authserver`（金智学校系统，CAS 3.0 协议）
 > **交付形态**：单个 Go 二进制文件，内嵌 HTML 前端，使用纯 Go SQLite 驱动，无外部运行时依赖
 
 本文件描述当前已交付代码的实际形态。与初版 v2.0 的差异集中记录在附录 A。
@@ -32,7 +32,7 @@
 1. **零注册门槛**：用户从应用内 WebView 或 Web 课表取得学校金智学校系统 一次性票据（`ST-` 开头）后调用直登接口。服务端向学校 `p3/serviceValidate` 核销票据，按学号在 Casdoor 静默建号，写入 `verified_student` 标签，随即签发本服务会话令牌。
 2. **账号能力交接**：用户在用户中心免旧密码设置独立密码，并跳转 Casdoor 账号中心绑定微信、QQ 与手机号。此后可脱离学校内网登录。
 3. **三通道认证与防重放隔离**：校内直登、学校票据补认证、教育邮箱验证码补认证三条通道并存。数据库层以 `student_id` 主键与 `casdoor_user` 唯一索引保证「1 个账号中心账号对应 1 个学号」。
-4. **配置分层与热更新**：`.env` 只承载引导配置，进程启动读取一次；CAS 地址、域名白名单、邮箱后缀、SMTP 全套、验证码策略、会话有效期、票据保留时长一律存放在 SQLite 的 `system_settings` 表，由后台接口热更新，写库后立即失效进程内缓存，不依赖重启。
+4. **配置分层与热更新**：`.env` 只承载引导配置，进程启动读取一次；学校系统地址、域名白名单、邮箱后缀、SMTP 全套、验证码策略、会话有效期、票据保留时长一律存放在 SQLite 的 `system_settings` 表，由后台接口热更新，写库后立即失效进程内缓存，不依赖重启。
 5. **开源优先**：底层能力全部使用成熟库，不自行实现协议解析、加密算法与邮件传输。
 
 ### 1.2 全链路交互时序
@@ -119,7 +119,7 @@ student-verifier/
 │   │   ├── profile.go              学生档案、票据核销、学号绑定
 │   │   ├── verification.go         邮箱验证码
 │   │   └── audit.go                审计日志
-│   ├── cas/client.go               学校系统（CAS 3.0 协议） 票据核销，JSON 与 XML 双格式解析
+│   ├── schoolauth/client.go        学校系统票据核销（CAS 3.0 协议），JSON 与 XML 双格式解析
 │   ├── identity/
 │   │   ├── provider.go             身份中心接口与可选能力接口
 │   │   └── casdoor.go              Casdoor 实现：建号、设密、换票、OAuth 换取、属性回写
@@ -197,7 +197,7 @@ PRAGMA foreign_keys = ON;
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `student_id` | TEXT 主键 | 学号 |
-| `cas_account` | TEXT NOT NULL DEFAULT '' | CAS 返回的账号 |
+| `cas_account` | TEXT NOT NULL DEFAULT '' | 学校系统返回的账号 |
 | `email` | TEXT NOT NULL DEFAULT '' | 教育邮箱 |
 | `casdoor_user` | TEXT NOT NULL DEFAULT '' | 已绑定的账号中心账号名 |
 | `email_verified` | INTEGER NOT NULL DEFAULT 0 | 邮箱是否已验证 |
