@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/njust-store/student-verifier/internal/auth"
+	"github.com/njust-store/student-verifier/internal/identity"
 	"github.com/njust-store/student-verifier/internal/store"
 )
 
@@ -100,6 +101,13 @@ func TestVerifySchoolTicketBindsPendingSession(t *testing.T) {
 	}
 	if env.identity.markOf("wechat_abc") != "2026000002" {
 		t.Fatalf("账号中心回写内容错误: %q", env.identity.markOf("wechat_abc"))
+	}
+	if source := env.identity.markSourceOf("wechat_abc"); source != identity.VerifiedBySchoolAuth {
+		t.Fatalf("核验来源错误: %q", source)
+	}
+	// 补认证必须复用会话里的账号中心账号，不能按学号另建一个。
+	if _, exists := env.identity.users["2026000002"]; exists {
+		t.Fatal("补认证按学号新建了账号，同一学生被分裂成两个账号中心账号")
 	}
 
 	// 新令牌应当可以访问用户中心，且不再是待补认证状态。
@@ -241,6 +249,12 @@ func TestEmailBindingUpgradesPendingSession(t *testing.T) {
 	}
 	if env.identity.markOf("qq_def") != "2026000003" {
 		t.Fatalf("账号中心回写内容错误: %q", env.identity.markOf("qq_def"))
+	}
+	if source := env.identity.markSourceOf("qq_def"); source != identity.VerifiedByEduEmail {
+		t.Fatalf("核验来源错误: %q", source)
+	}
+	if _, exists := env.identity.users["2026000003"]; exists {
+		t.Fatal("邮箱绑定按学号新建了账号，同一学生被分裂成两个账号中心账号")
 	}
 
 	status, profile := call(t, env.router, http.MethodGet, "/api/user/profile", nil, newToken)

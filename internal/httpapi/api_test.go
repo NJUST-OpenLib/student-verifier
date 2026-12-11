@@ -417,6 +417,69 @@ func TestCampusLoginCreatesAccount(t *testing.T) {
 	}
 }
 
+// TestCampusLoginReusesBoundCasdoorAccount 覆盖账号归并边界：
+// 学生先用微信注册得到账号中心账号 user_qs38p7，再用教育邮箱绑定学号，
+// 之后在 App 端走校园直登时必须复用该账号，不得按学号新建第二个账号。
+func TestCampusLoginReusesBoundCasdoorAccount(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	const boundAccount = "user_qs38p7"
+	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
+		StudentID:     testAdminID,
+		CasdoorUser:   boundAccount,
+		SchoolAccount: testAdminID,
+		Email:         testAdminID + "@njust.edu.cn",
+		EmailVerified: true,
+	}); err != nil {
+		t.Fatalf("预置账号绑定失败: %v", err)
+	}
+	// 账号中心侧该账号由微信注册时建立，已存在。
+	env.identity.users[boundAccount] = identity.Student{
+		StudentID:   testAdminID,
+		CasdoorUser: boundAccount,
+	}
+
+	token, data := login(t, env.router, "ST-good")
+
+	if created, _ := data["isNewUser"].(bool); created {
+		t.Fatal("复用既有账号的登录不应标记为新用户")
+	}
+	student, _ := data["student"].(map[string]any)
+	if student["studentId"] != testAdminID {
+		t.Fatalf("学号错误: %v", student["studentId"])
+	}
+
+	if _, exists := env.identity.users[testAdminID]; exists {
+		t.Fatal("校园直登按学号新建了账号，同一学生被分裂成两个账号中心账号")
+	}
+	if len(env.identity.users) != 1 {
+		t.Fatalf("账号中心账号数量应为 1，实际 %d", len(env.identity.users))
+	}
+
+	claims, err := env.issuer.Parse(token)
+	if err != nil {
+		t.Fatalf("解析登录令牌失败: %v", err)
+	}
+	if claims.StudentID != testAdminID {
+		t.Fatalf("令牌学号错误: %q", claims.StudentID)
+	}
+	if claims.CasdoorUser != boundAccount {
+		t.Fatalf("令牌账号中心账号错误: %q", claims.CasdoorUser)
+	}
+
+	profile, err := env.store.GetProfile(ctx, testAdminID)
+	if err != nil {
+		t.Fatalf("读取档案失败: %v", err)
+	}
+	if profile.CasdoorUser != boundAccount {
+		t.Fatalf("档案中的账号绑定被覆盖: %q", profile.CasdoorUser)
+	}
+	if profile.LoginCount != 2 {
+		t.Fatalf("登录次数应为 2（绑定 1 次加登录 1 次），实际 %d", profile.LoginCount)
+	}
+}
+
 func TestCampusLoginRejectsReplay(t *testing.T) {
 	env := newTestEnv(t)
 
