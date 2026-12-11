@@ -16,9 +16,10 @@ import (
 
 // CasdoorProvider 通过 Casdoor OpenAPI 管理学生账号。
 type CasdoorProvider struct {
-	client *casdoorsdk.Client
-	org    string
-	logger *slog.Logger
+	client         *casdoorsdk.Client
+	org            string
+	masterPassword string
+	logger         *slog.Logger
 }
 
 // NewCasdoor 构造 Casdoor 客户端。
@@ -31,7 +32,12 @@ func NewCasdoor(cfg config.Casdoor, logger *slog.Logger) *CasdoorProvider {
 		cfg.Organization,
 		cfg.Application,
 	)
-	return &CasdoorProvider{client: client, org: cfg.Organization, logger: logger}
+	return &CasdoorProvider{
+		client:         client,
+		org:            cfg.Organization,
+		masterPassword: strings.TrimSpace(cfg.MasterPassword),
+		logger:         logger,
+	}
 }
 
 // EnsureStudent 在 Casdoor 中确保该学号账号存在。
@@ -69,7 +75,7 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 		Password:      initialPassword,
 		Properties: map[string]string{
 			"student_id":  student.StudentID,
-			"verified_by": "campus_cas",
+			"verified_by": "school_auth",
 		},
 	}
 
@@ -110,6 +116,40 @@ func (p *CasdoorProvider) PasswordGrant(ctx context.Context, username, password 
 		}
 	}
 
+	return &ExternalToken{
+		AccessToken:  token.AccessToken,
+		TokenType:    token.Type(),
+		RefreshToken: token.RefreshToken,
+		ExpiresIn:    expiresIn,
+	}, nil
+}
+
+// UserCenterToken 为已存在账号换取梨课程用户中心官方令牌。
+//
+// 使用 Casdoor 组织级 master password 做 impersonation；该密码只在服务端环境变量中，
+// 绝不下发客户端。生产环境必须配置 CASDOOR_MASTER_PASSWORD。
+func (p *CasdoorProvider) UserCenterToken(ctx context.Context, username string) (*ExternalToken, error) {
+	if strings.TrimSpace(username) == "" {
+		return nil, errors.New("换取令牌缺少账号")
+	}
+	if p.masterPassword == "" {
+		return nil, errors.New("未配置 CASDOOR_MASTER_PASSWORD，无法为已有账号换取用户中心令牌")
+	}
+
+	token, err := p.client.WithContext(ctx).ImpersonateUser(username, p.masterPassword)
+	if err != nil {
+		return nil, fmt.Errorf("换取用户中心官方令牌失败: %w", err)
+	}
+	if token == nil || token.AccessToken == "" {
+		return nil, errors.New("换取用户中心官方令牌失败: 响应缺少 access_token")
+	}
+	expiresIn := int64(0)
+	if !token.Expiry.IsZero() {
+		expiresIn = int64(time.Until(token.Expiry).Seconds())
+		if expiresIn < 0 {
+			expiresIn = 0
+		}
+	}
 	return &ExternalToken{
 		AccessToken:  token.AccessToken,
 		TokenType:    token.Type(),

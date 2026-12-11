@@ -61,7 +61,7 @@ Authorization: Bearer <token>
 
 | 角色 | 来源 | 可访问接口 |
 |---|---|---|
-| `student` | 校园票据核销、邮箱验证绑定 | 全部用户接口，不含管理接口 |
+| `student` | 学校票据核销、邮箱验证绑定 | 全部用户接口，不含管理接口 |
 | `admin` | 学号出现在 `.env` 的 `ADMIN_STUDENT_IDS` | 用户接口与全部管理接口 |
 | `pending` | 账号中心登录但尚未绑定学号 | 仅 `GET /api/user/profile` 与 `/api/verify/*`；用户设备接口同样返回 403 |
 
@@ -89,14 +89,14 @@ Authorization: Bearer <token>
 | `code` | HTTP 状态码 | 含义 |
 |---|---|---|
 | `invalid_request` | 400 | 参数缺失、格式错误、校验未通过 |
-| `unauthorized` | 401 | 缺少令牌、令牌无效、校园票据核销未通过 |
+| `unauthorized` | 401 | 缺少令牌、令牌无效、学校票据核销未通过 |
 | `forbidden` | 403 | 角色不足，例如学生访问管理接口、票据学号与当前账号不一致 |
 | `verification_required` | 403 | 会话尚未绑定学号，需要先补认证 |
 | `not_found` | 404 | 路由不存在，学生档案不存在，设备记录不存在或不属于当前学号 |
 | `conflict` | 409 | 票据重复使用、账号中心账号已绑定其他学号 |
 | `rate_limited` | 429 | 触发限流或发送冷却 |
 | `internal_error` | 500 | 服务内部错误 |
-| `upstream_failed` | 502 | 学校 CAS、账号中心或 SMTP 不可用 |
+| `upstream_failed` | 502 | 学校系统、账号中心或 SMTP 不可用 |
 | `unhealthy` | 503 | 健康检查中数据库不可用 |
 
 ### 1.7 限流阈值
@@ -104,7 +104,7 @@ Authorization: Bearer <token>
 | 接口 | 维度 | 阈值 |
 |---|---|---|
 | `POST /api/auth/campus-login` | 客户端 IP | 每分钟 30 次 |
-| `POST /api/verify/cas/ticket` | 客户端 IP | 每分钟 30 次 |
+| `POST /api/verify/school/ticket` | 客户端 IP | 每分钟 30 次 |
 | `POST /api/user/set-password` | 学号 | 每 10 分钟 10 次 |
 | `POST /api/verify/email/send` | 学号 | 60 秒冷却，另每小时 5 次 |
 
@@ -116,7 +116,7 @@ Authorization: Bearer <token>
 |---|---|---|---|
 | GET | `/healthz` | 无 | 健康检查 |
 | GET | `/` | 无 | 前端单页 |
-| POST | `/api/auth/campus-login` | 无 | 校园票据直登 |
+| POST | `/api/auth/campus-login` | 无 | 学校票据直登 |
 | GET | `/api/auth/login-url` | 无 | 生成账号中心授权地址 |
 | GET | `/api/auth/callback` | 无 | 账号中心回调 |
 | POST | `/api/auth/oauth-exchange` | 无 | 用一次性换取码取回令牌 |
@@ -127,7 +127,7 @@ Authorization: Bearer <token>
 | GET | `/api/user/devices` | Bearer，需已绑定学号 | 读取当前学生登记的设备列表 |
 | POST | `/api/user/devices` | Bearer，需已绑定学号 | 登记或更新一台设备 |
 | DELETE | `/api/user/devices/:id` | Bearer，需已绑定学号 | 删除一台设备记录 |
-| POST | `/api/verify/cas/ticket` | Bearer | 用校园票据补认证 |
+| POST | `/api/verify/school/ticket` | Bearer | 用学校票据补认证 |
 | POST | `/api/verify/email/send` | Bearer | 发送教育邮箱验证码 |
 | POST | `/api/verify/email/confirm` | Bearer | 校验验证码并完成绑定 |
 | GET | `/api/admin/settings` | Bearer，需管理员 | 读取运行期配置 |
@@ -176,7 +176,7 @@ Authorization: Bearer <token>
 
 ### 4.1 POST /api/auth/campus-login
 
-核销学校 CAS 票据，静默建立学生账号并签发登录态。请求体三种写法任选其一。
+核销学校系统 票据，静默建立学生账号并签发登录态。请求体三种写法任选其一。
 
 方式一，只给回跳地址：
 
@@ -231,24 +231,25 @@ Authorization: Bearer <token>
       "role": "student"
     },
     "accountCenterUrl": "https://auth2.njust.store/account",
-    "casdoorAccessToken": "eyJhbGciOiJSUzI1NiIs...",
-    "casdoorTokenType": "Bearer",
-    "casdoorExpiresIn": 604800
+    "access_token": "eyJhbGciOiJSUzI1NiIs...",
+    "refresh_token": "eyJhbGciOiJSUzI1NiIs...",
+    "token_type": "Bearer",
+    "expires_in": 604800
   }
 }
 ```
 
-`casdoorAccessToken`、`casdoorTokenType`、`casdoorExpiresIn` 仅在首次建号且向账号中心换取成功时出现。换取失败只记录告警，不影响登录结果，调用方不得依赖这三个字段。
+`token` 是本服务签发的本地会话，仅用于 `/api/user/*` 账号管理接口；`access_token`、`refresh_token` 是梨课程用户中心（Casdoor）签发的官方 OAuth2 令牌，客户端应使用它访问第三方校园应用与用户中心 `/api/userinfo`。新用户通过初始随机密码换取，老用户由服务端使用组织 master password 做 impersonation 换取；换取失败返回 502，**不签发不完整的登录态**。
 
 失败响应：
 
 | 状态码 | `code` | 触发条件 |
 |---|---|---|
 | 400 | `invalid_request` | 请求体格式错误、缺少 ticket 或 service、service 非白名单、ticket 与回跳地址冲突、学号格式不正确 |
-| 401 | `unauthorized` | 校园票据无效或已使用 |
+| 401 | `unauthorized` | 学校票据无效或已使用 |
 | 409 | `conflict` | 该票据已被使用 |
 | 429 | `rate_limited` | 同一 IP 每分钟超过 30 次 |
-| 502 | `upstream_failed` | 学校 CAS 或账号中心不可用 |
+| 502 | `upstream_failed` | 学校系统、账号中心不可用，或用户中心官方令牌换取失败 |
 
 ### 4.2 GET /api/auth/login-url
 
@@ -375,7 +376,7 @@ Authorization: Bearer <token>
       "hasCustomPassword": true
     },
     "bindings": {
-      "casBound": true,
+      "schoolBound": true,
       "emailBound": true
     }
   }
@@ -399,7 +400,7 @@ Authorization: Bearer <token>
       "hasCustomPassword": false
     },
     "bindings": {
-      "casBound": false,
+      "schoolBound": false,
       "emailBound": false
     }
   }
@@ -410,7 +411,7 @@ Authorization: Bearer <token>
 |---|---|
 | `pending` | 是否处于待补认证状态 |
 | `student.role` | `student` 或 `admin`，由 `ADMIN_STUDENT_IDS` 判定 |
-| `bindings.casBound` | 是否已通过校园票据记录过 CAS 账号 |
+| `bindings.schoolBound` | 是否已通过学校票据记录过 学校系统账号 |
 | `bindings.emailBound` | 是否已通过教育邮箱完成验证 |
 | `account.centerUrl` | 账号中心账号页地址，用于微信与 QQ 绑定、找回密码 |
 | `account.nickname` | 账号中心昵称，读取失败为空串 |
@@ -623,9 +624,9 @@ Authorization: Bearer <token>
 
 补认证用于把账号中心账号（微信、QQ 登录来源）与学号建立绑定。两个通道任选其一，绑定成功后服务端会回写账号中心：`Tag` 置为 `verified_student`，`IsVerified` 置为真，`Properties["student_id"]` 写入学号。回写失败只记录告警，接口返回的 `casdoorSynced` 为 `false`。
 
-### 6.1 POST /api/verify/cas/ticket
+### 6.1 POST /api/verify/school/ticket
 
-用校园票据补认证。请求体与 `POST /api/auth/campus-login` 完全一致，`ticket`、`service`、`rawUrl`、`raw_url` 四条规则相同。
+用学校票据补认证。请求体与 `POST /api/auth/campus-login` 完全一致，`ticket`、`service`、`rawUrl`、`raw_url` 四条规则相同。
 
 已绑定会话调用时，票据对应的学号必须与当前令牌中的学号一致，否则返回 403。
 
@@ -657,11 +658,11 @@ Authorization: Bearer <token>
 | 状态码 | `code` | 触发条件 |
 |---|---|---|
 | 400 | `invalid_request` | 请求体格式错误、service 非白名单、学号格式不正确 |
-| 401 | `unauthorized` | 缺少令牌、令牌无效、校园票据无效或已使用 |
+| 401 | `unauthorized` | 缺少令牌、令牌无效、学校票据无效或已使用 |
 | 403 | `forbidden` | 票据学号与当前登录账号不一致 |
 | 409 | `conflict` | 票据已被使用，或账号中心账号已绑定其他学号 |
 | 429 | `rate_limited` | 同一 IP 每分钟超过 30 次 |
-| 502 | `upstream_failed` | 学校 CAS 不可用 |
+| 502 | `upstream_failed` | 学校系统 不可用 |
 
 ### 6.2 POST /api/verify/email/send
 
@@ -760,87 +761,6 @@ Authorization: Bearer <token>
 | 500 | `internal_error` | 内部错误 |
 
 验证码通过 `SHA256(code|学号|用途)` 存储，校验使用常时间比较，校验成功后立即标记已消费。
-
-## 6.4 SSO 一次性票据（第三方 WebView 免登）
-
-用于“App 已登录梨课程云端账号 → 打开第三方 WebView 时静默登录”。ticket 只返回给 App 一次，服务端只存 SHA-256 哈希；第三方凭 `client_secret` 在服务端核验，禁止把 secret 放进浏览器。
-
-配置（`SSO_CLIENTS`）：
-
-```text
-clientId|clientSecret|显示名|https://service.example/sso?ticket={ticket}
-```
-
-多个客户端用英文逗号分隔；secret 至少 16 字符。`{ticket}` 会被替换为 URL 编码后的票据。`SSO_TICKET_TTL_SECONDS` 默认 60 秒（30–300）。
-
-### 6.4.1 POST /api/auth/sso/ticket
-
-鉴权：Bearer，且已绑定学号（student；pending 返回 403）。
-
-请求：
-
-```json
-{"clientId": "canteen"}
-```
-
-响应 200：
-
-```json
-{
-  "ok": true,
-  "data": {
-    "ticket": "opaque-ticket",
-    "clientId": "canteen",
-    "name": "食堂评价",
-    "expiresAt": "2026-12-11T13:00:00Z",
-    "redirectUrl": "https://canteen.example/?ticket=opaque-ticket#/"
-  }
-}
-```
-
-错误：400 未配置的 client、503 `sso_not_configured`、429 限流。
-
-### 6.4.2 GET /api/auth/sso/clients
-
-鉴权：Bearer + student。返回已配置服务列表，**不含 secret**：
-
-```json
-{"ok":true,"data":{"items":[{"id":"canteen","name":"食堂评价","hasRedirectUrl":true}]}}
-```
-
-### 6.4.3 POST /api/auth/sso/exchange
-
-鉴权：无（服务端到服务端），必须提供 `client_id` + `client_secret`。
-
-请求（兼容 canteen-review 既有契约）：
-
-```json
-{"ticket":"opaque-ticket","client_id":"canteen","client_secret":"..."}
-```
-
-响应 200：
-
-```json
-{
-  "ok": true,
-  "data": {
-    "user_id": "HMAC-SHA256 稳定标识（不是学号明文）",
-    "student_id": "2026000001",
-    "nickname": "",
-    "verified": true,
-    "tag": "verified_student"
-  }
-}
-```
-
-错误：400 缺字段；401 `invalid_client` / `ticket_invalid`（无效、过期、重放）；429 限流；503 未配置。
-
-安全约定：
-
-- ticket 单次使用、绑定学号 + clientId、默认 60 秒过期；重放返回 401。
-- `user_id` 是 HMAC 稳定标识，第三方可把它当主键；`student_id` 仅在受信服务端返回。
-- 票据、secret 不写日志；票据明文不落库。
-- App 打开 WebView 时把 ticket 放 URL，第三方前端应立即换取自己的会话并从地址栏移除 ticket。
 
 ## 7. 管理接口
 
@@ -957,7 +877,7 @@ clientId|clientSecret|显示名|https://service.example/sso?ticket={ticket}
       {
         "key": "cas.base_url",
         "label": "统一身份认证地址",
-        "group": "学校 CAS"
+        "group": "学校系统"
       },
       {
         "key": "smtp.mock_enabled",
@@ -969,7 +889,7 @@ clientId|clientSecret|显示名|https://service.example/sso?ticket={ticket}
 }
 ```
 
-分组取值：`学校 CAS`、`邮箱验证`、`SMTP`、`会话`、`安全`。
+分组取值：`学校系统`、`邮箱验证`、`SMTP`、`会话`、`安全`。
 
 ### 7.4 POST /api/admin/settings/smtp-test
 
@@ -1069,7 +989,7 @@ clientId|clientSecret|显示名|https://service.example/sso?ticket={ticket}
 
 ## 9. 调用示例
 
-### 9.1 校园票据直登
+### 9.1 学校票据直登
 
 ```bash
 curl -s http://localhost:8080/api/auth/campus-login \
@@ -1136,7 +1056,7 @@ PORT=18099 bash scripts/integration_test.sh
 
 1. 不修改 `env/.env`，所有引导配置通过环境变量覆盖。
 2. 数据库与日志落在 `.itest-work/` 目录，退出时删除。
-3. 涉及学校 CAS 与账号中心的用例只发只读请求，不写入任何账号数据。
+3. 涉及学校系统 与账号中心的用例只发只读请求，不写入任何账号数据。
 4. 邮箱验证码用例通过改写测试库中的验证码哈希构造已知验证码，不依赖真实投递。
 5. 写入账号中心密码的用例按只读约定跳过。
 

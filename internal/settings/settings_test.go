@@ -60,7 +60,7 @@ func TestDefaultsSeeded(t *testing.T) {
 	if got := service.EmailSuffix(ctx); got != "@njust.edu.cn" {
 		t.Fatalf("邮箱后缀默认值错误: %s", got)
 	}
-	hosts := service.AllowedCASHosts(ctx)
+	hosts := service.AllowedSchoolHosts(ctx)
 	if len(hosts) != 2 || hosts[0] != "bkjw.njust.edu.cn" {
 		t.Fatalf("白名单默认值错误: %v", hosts)
 	}
@@ -87,7 +87,7 @@ func TestHotUpdateTakesEffectImmediately(t *testing.T) {
 	if err := service.Set(ctx, KeyCASAllowedHosts, "bkjw.njust.edu.cn, ehall2.njust.edu.cn , ehall.njust.edu.cn"); err != nil {
 		t.Fatalf("更新白名单失败: %v", err)
 	}
-	hosts := service.AllowedCASHosts(ctx)
+	hosts := service.AllowedSchoolHosts(ctx)
 	if len(hosts) != 3 || hosts[2] != "ehall.njust.edu.cn" {
 		t.Fatalf("白名单未规范化: %v", hosts)
 	}
@@ -177,7 +177,7 @@ func TestConcurrentReadWrite(t *testing.T) {
 			defer wait.Done()
 			for j := 0; j < 20; j++ {
 				_ = service.EmailSuffix(ctx)
-				_ = service.AllowedCASHosts(ctx)
+				_ = service.AllowedSchoolHosts(ctx)
 				if index%2 == 0 {
 					_ = service.Set(ctx, KeyEmailCodeCooldownSecs, "30")
 				}

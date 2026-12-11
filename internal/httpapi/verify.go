@@ -9,8 +9,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/njust-store/student-verifier/internal/auth"
-	"github.com/njust-store/student-verifier/internal/cas"
 	"github.com/njust-store/student-verifier/internal/identity"
+	"github.com/njust-store/student-verifier/internal/schoolauth"
 	"github.com/njust-store/student-verifier/internal/store"
 )
 
@@ -25,9 +25,9 @@ type verifyResponse struct {
 	IsNewUser     bool        `json:"isNewUser"`
 }
 
-// verifyCASTicket 用校园票据补认证。
+// verifySchoolTicket 用学校票据补认证。
 // 已绑定会话用于复核，待补认证会话用于建立学号与账号中心账号的绑定。
-func (h *Handlers) verifyCASTicket(c *gin.Context) {
+func (h *Handlers) verifySchoolTicket(c *gin.Context) {
 	ctx := c.Request.Context()
 	role := c.GetString(contextRole)
 	sessionStudentID := c.GetString(contextStudentID)
@@ -50,7 +50,7 @@ func (h *Handlers) verifyCASTicket(c *gin.Context) {
 		return
 	}
 
-	if _, err := cas.ValidateServiceURL(service, h.settings.AllowedCASHosts(ctx)); err != nil {
+	if _, err := schoolauth.ValidateServiceURL(service, h.settings.AllowedSchoolHosts(ctx)); err != nil {
 		h.log.Warn("拒绝未授权的 service",
 			"service", service,
 			"ip", clientIP(c),
@@ -60,11 +60,11 @@ func (h *Handlers) verifyCASTicket(c *gin.Context) {
 		return
 	}
 
-	result, err := h.cas.Validate(ctx, ticket, service)
+	result, err := h.schoolAuth.Validate(ctx, ticket, service)
 	if err != nil {
-		if errors.Is(err, cas.ErrInvalidTicket) {
+		if errors.Is(err, schoolauth.ErrInvalidTicket) {
 			h.writeAudit(ctx, "cas_ticket_invalid", sessionStudentID, clientIP(c), "补认证票据核销未通过")
-			respondError(c, http.StatusUnauthorized, codeUnauthorized, "校园票据无效或已使用，请重新进入")
+			respondError(c, http.StatusUnauthorized, codeUnauthorized, "学校票据无效或已使用，请重新进入")
 			return
 		}
 		h.log.Error("补认证核销票据失败", "error", err.Error(), "request_id", c.GetString(contextRequestID))

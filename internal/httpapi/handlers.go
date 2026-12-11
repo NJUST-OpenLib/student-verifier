@@ -18,11 +18,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/njust-store/student-verifier/internal/auth"
-	"github.com/njust-store/student-verifier/internal/cas"
 	"github.com/njust-store/student-verifier/internal/config"
 	"github.com/njust-store/student-verifier/internal/db"
 	"github.com/njust-store/student-verifier/internal/identity"
 	mailer "github.com/njust-store/student-verifier/internal/mail"
+	"github.com/njust-store/student-verifier/internal/schoolauth"
 	"github.com/njust-store/student-verifier/internal/settings"
 	"github.com/njust-store/student-verifier/internal/store"
 	"github.com/patrickmn/go-cache"
@@ -45,16 +45,16 @@ type Mailer interface {
 
 // Handlers 持有全部依赖，所有 HTTP 处理器都是它的方法。
 type Handlers struct {
-	cfg       *config.Config
-	log       *slog.Logger
-	settings  *settings.Service
-	store     *store.Store
-	tokens    *auth.Issuer
-	identity  identity.Provider
-	sender    Mailer
-	cas       *cas.Validator
-	cache     *cache.Cache
-	startedAt time.Time
+	cfg        *config.Config
+	log        *slog.Logger
+	settings   *settings.Service
+	store      *store.Store
+	tokens     *auth.Issuer
+	identity   identity.Provider
+	sender     Mailer
+	schoolAuth *schoolauth.Validator
+	cache      *cache.Cache
+	startedAt  time.Time
 }
 
 func newHandlers(
@@ -65,19 +65,19 @@ func newHandlers(
 	issuer *auth.Issuer,
 	provider identity.Provider,
 	sender Mailer,
-	validator *cas.Validator,
+	validator *schoolauth.Validator,
 ) *Handlers {
 	return &Handlers{
-		cfg:       cfg,
-		log:       log,
-		settings:  settingsService,
-		store:     dataStore,
-		tokens:    issuer,
-		identity:  provider,
-		sender:    sender,
-		cas:       validator,
-		cache:     cache.New(10*time.Minute, 20*time.Minute),
-		startedAt: time.Now(),
+		cfg:        cfg,
+		log:        log,
+		settings:   settingsService,
+		store:      dataStore,
+		tokens:     issuer,
+		identity:   provider,
+		sender:     sender,
+		schoolAuth: validator,
+		cache:      cache.New(10*time.Minute, 20*time.Minute),
+		startedAt:  time.Now(),
 	}
 }
 
@@ -96,13 +96,15 @@ type campusLoginResponse struct {
 	Student          studentView `json:"student"`
 	AccountCenterURL string      `json:"accountCenterUrl"`
 
-	// 以下字段仅在首次静默建号且换取成功时返回，属于可选附加信息。
-	CasdoorAccessToken string `json:"casdoorAccessToken,omitempty"`
-	CasdoorTokenType   string `json:"casdoorTokenType,omitempty"`
-	CasdoorExpiresIn   int64  `json:"casdoorExpiresIn,omitempty"`
+	// 梨课程用户中心（Casdoor）官方 OAuth2 令牌。
+	// 客户端后续访问第三方应用/用户中心时使用它，不再依赖本服务自建票据。
+	UserCenterAccessToken  string `json:"access_token,omitempty"`
+	UserCenterRefreshToken string `json:"refresh_token,omitempty"`
+	UserCenterTokenType    string `json:"token_type,omitempty"`
+	UserCenterExpiresIn    int64  `json:"expires_in,omitempty"`
 }
 
-// campusLogin 核销学校 CAS 票据，静默建立账号并签发登录态。
+// campusLogin 核销学校系统 票据，静默建立账号并签发登录态。
 func (h *Handlers) campusLogin(c *gin.Context) {
 	ctx := c.Request.Context()
 
@@ -134,7 +136,7 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	if _, err := cas.ValidateServiceURL(service, h.settings.AllowedCASHosts(ctx)); err != nil {
+	if _, err := schoolauth.ValidateServiceURL(service, h.settings.AllowedSchoolHosts(ctx)); err != nil {
 		h.log.Warn("拒绝未授权的 service",
 			"service", service,
 			"ip", clientIP(c),
@@ -144,11 +146,11 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	result, err := h.cas.Validate(ctx, ticket, service)
+	result, err := h.schoolAuth.Validate(ctx, ticket, service)
 	if err != nil {
-		if errors.Is(err, cas.ErrInvalidTicket) {
+		if errors.Is(err, schoolauth.ErrInvalidTicket) {
 			h.writeAudit(ctx, "campus_login_invalid_ticket", "", clientIP(c), "票据核销未通过")
-			respondError(c, http.StatusUnauthorized, codeUnauthorized, "校园票据无效或已使用，请重新进入")
+			respondError(c, http.StatusUnauthorized, codeUnauthorized, "学校票据无效或已使用，请重新进入")
 			return
 		}
 		h.log.Error("核销票据失败", "error", err.Error(), "request_id", c.GetString(contextRequestID))
@@ -218,25 +220,46 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		AccountCenterURL: h.accountCenterURL(),
 	}
 
-	// 首次建号时手上存在刚生成的随机密码，顺带换取一次身份中心标准令牌。
-	// 该令牌属于可选附加信息，换取失败只记录告警，不阻断登录。
+	// 关键闭环：无论新老用户，都必须拿到梨课程用户中心官方 OAuth2 令牌。
+	// 新用户可用刚生成的随机初始密码走 password grant；老用户没有密码，
+	// 由服务端用组织 master password 做 impersonation（只在服务端使用）。
+	var userCenterToken *identity.ExternalToken
 	if created && initialPassword != "" {
 		if exchanger, ok := h.identity.(identity.PasswordTokenProvider); ok {
-			casdoorToken, exchangeErr := exchanger.PasswordGrant(ctx, studentID, initialPassword)
-			switch {
-			case exchangeErr != nil:
-				h.log.Warn("首次建号后换取身份中心令牌失败，已跳过",
+			token, exchangeErr := exchanger.PasswordGrant(ctx, studentID, initialPassword)
+			if exchangeErr != nil {
+				h.log.Warn("新用户密码模式换取用户中心令牌失败，尝试 impersonation",
 					"student_id", studentID,
 					"error", exchangeErr.Error(),
 					"request_id", c.GetString(contextRequestID),
 				)
-			case casdoorToken != nil:
-				response.CasdoorAccessToken = casdoorToken.AccessToken
-				response.CasdoorTokenType = casdoorToken.TokenType
-				response.CasdoorExpiresIn = casdoorToken.ExpiresIn
+			} else {
+				userCenterToken = token
 			}
 		}
 	}
+	if userCenterToken == nil {
+		if provider, ok := h.identity.(identity.UserCenterTokenProvider); ok {
+			token, exchangeErr := provider.UserCenterToken(ctx, studentID)
+			if exchangeErr != nil {
+				h.log.Error("换取梨课程用户中心官方令牌失败",
+					"student_id", studentID,
+					"error", exchangeErr.Error(),
+					"request_id", c.GetString(contextRequestID),
+				)
+			} else {
+				userCenterToken = token
+			}
+		}
+	}
+	if userCenterToken == nil || userCenterToken.AccessToken == "" {
+		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "梨课程用户中心暂时无法签发登录态，请稍后重试")
+		return
+	}
+	response.UserCenterAccessToken = userCenterToken.AccessToken
+	response.UserCenterRefreshToken = userCenterToken.RefreshToken
+	response.UserCenterTokenType = userCenterToken.TokenType
+	response.UserCenterExpiresIn = userCenterToken.ExpiresIn
 
 	h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", created))
 
@@ -257,8 +280,8 @@ func (h *Handlers) profile(c *gin.Context) {
 			"casdoorUser": casdoorUser,
 			"account":     h.accountView(c, casdoorUser),
 			"bindings": map[string]bool{
-				"casBound":   false,
-				"emailBound": false,
+				"schoolBound": false,
+				"emailBound":  false,
 			},
 		})
 		return
@@ -284,8 +307,8 @@ func (h *Handlers) profile(c *gin.Context) {
 		"casdoorUser": record.CasdoorUser,
 		"account":     h.accountView(c, account),
 		"bindings": map[string]bool{
-			"casBound":   record.CASAccount != "",
-			"emailBound": record.EmailVerified,
+			"schoolBound": record.CASAccount != "",
+			"emailBound":  record.EmailVerified,
 		},
 	})
 }

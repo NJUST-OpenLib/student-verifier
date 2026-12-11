@@ -1,4 +1,4 @@
-package cas
+package schoolauth
 
 import (
 	"context"
@@ -22,7 +22,7 @@ type ValidationResult struct {
 	Attributes map[string]string
 }
 
-// Validator 通过 CAS 3.0 协议的 p3/serviceValidate 接口核销一次性票据。
+// Validator 通过 学校系统 3.0 协议的 p3/serviceValidate 接口核销一次性票据。
 // 服务地址通过 provider 每次请求实时获取，支持后台热更新。
 type Validator struct {
 	baseURL func(context.Context) string

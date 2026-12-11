@@ -145,8 +145,8 @@ func (h *Handlers) adminOverview(c *gin.Context) {
 		"uptimeSeconds": int(time.Since(h.startedAt).Seconds()),
 		"recentAudits":  audits,
 		"config": map[string]any{
-			"casBaseUrl":    h.settings.CASBaseURL(ctx),
-			"allowedHosts":  h.settings.AllowedCASHosts(ctx),
+			"casBaseUrl":    h.settings.SchoolAuthBaseURL(ctx),
+			"allowedHosts":  h.settings.AllowedSchoolHosts(ctx),
 			"emailSuffix":   h.settings.EmailSuffix(ctx),
 			"smtpHost":      smtpCfg.Host,
 			"smtpPort":      smtpCfg.Port,
@@ -162,8 +162,8 @@ func (h *Handlers) adminOverview(c *gin.Context) {
 // settingsCatalog 提供键的中文说明，供后台渲染表单。
 func settingsCatalog() []map[string]string {
 	return []map[string]string{
-		{"key": settings.KeyCASBaseURL, "label": "统一身份认证地址", "group": "学校 CAS"},
-		{"key": settings.KeyCASAllowedHosts, "label": "允许核销的 service 域名", "group": "学校 CAS"},
+		{"key": settings.KeyCASBaseURL, "label": "统一身份认证地址", "group": "学校系统"},
+		{"key": settings.KeyCASAllowedHosts, "label": "允许核销的 service 域名", "group": "学校系统"},
 		{"key": settings.KeyEmailSuffix, "label": "教育邮箱后缀", "group": "邮箱验证"},
 		{"key": settings.KeyEmailCodeTTLMinutes, "label": "验证码有效期（分钟）", "group": "邮箱验证"},
 		{"key": settings.KeyEmailCodeMaxAttempts, "label": "验证码最大校验次数", "group": "邮箱验证"},

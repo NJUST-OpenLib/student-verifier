@@ -1,6 +1,6 @@
 # student-verifier
 
-校园统一用户中心与学生身份核验服务。后端为 Go + Gin，数据存 SQLite，身份托管在 Casdoor，身份核验通道为学校金智 CAS 与 `@njust.edu.cn` 教育邮箱。
+校园统一用户中心与学生身份核验服务。后端为 Go + Gin，数据存 SQLite，身份托管在 Casdoor，身份核验通道为学校金智学校系统 与 `@njust.edu.cn` 教育邮箱。
 
 本阶段交付 Phase 1 至 Phase 6：Go 后端核心代码、单元测试、Vue 3 内嵌单页前端、部署配置与 `.env.example`。
 
@@ -12,7 +12,7 @@ internal/config             引导配置读取与校验（godotenv）
 internal/logger             结构化 JSON 日志与脱敏工具
 internal/db                 SQLite 连接、PRAGMA、版本化迁移
 internal/settings           system_settings 读写、校验、缓存与热更新
-internal/cas                CAS p3/serviceValidate 票据核销与 service 白名单
+internal/schoolauth                学校系统 p3/serviceValidate 票据核销与 service 白名单
 internal/identity           Casdoor 账号创建、密码设置、OAuth 换取与属性回写
 internal/auth               HS256 会话令牌签发与校验
 internal/store              票据、档案、绑定、设备、验证码、审计的数据访问
@@ -32,7 +32,8 @@ docs/DESIGN_AND_SPEC.md     接口契约与实现规范
 
 ```
 cp .env.example env/.env
-# 编辑 env/.env，至少填写 SESSION_SECRET、CASDOOR_CLIENT_SECRET、SMTP_PASS
+# 编辑 env/.env，至少填写 SESSION_SECRET、CASDOOR_CLIENT_SECRET、
+# CASDOOR_MASTER_PASSWORD、SMTP_PASS
 go run .
 ```
 
@@ -77,7 +78,7 @@ go build -o bin/student-verifier.exe .
 | --- | --- | --- | --- |
 | GET | /healthz | 无 | 健康检查，包含数据库连通性 |
 | GET | / | 无 | 内嵌前端单页 |
-| POST | /api/auth/campus-login | 无 | 核销 CAS 票据，静默建号并签发登录态 |
+| POST | /api/auth/campus-login | 无 | 核销学校票据，静默建号并签发登录态与用户中心官方令牌 |
 | GET | /api/auth/login-url | 无 | 获取账号中心授权地址 |
 | GET | /api/auth/callback | 无 | 账号中心回调，302 回前端并带一次性换取码 |
 | POST | /api/auth/oauth-exchange | 无 | 用一次性换取码取回登录态 |
@@ -88,10 +89,7 @@ go build -o bin/student-verifier.exe .
 | GET | /api/user/devices | 学生 | 读取当前学生登记的设备列表 |
 | POST | /api/user/devices | 学生 | 登记或更新一台设备 |
 | DELETE | /api/user/devices/:id | 学生 | 删除一台设备记录 |
-| POST | /api/auth/sso/ticket | 学生 | 为指定下游服务签发一次性 WebView 免登 ticket |
-| GET | /api/auth/sso/clients | 学生 | 列出已配置的下游服务（不含 secret） |
-| POST | /api/auth/sso/exchange | 下游服务端 | 用 ticket + client_secret 核验身份；兼容 canteen-review 契约 |
-| POST | /api/verify/cas/ticket | 登录 | 提交票据补认证，绑定学号 |
+| POST | /api/verify/school/ticket | 登录 | 提交票据补认证，绑定学号 |
 | POST | /api/verify/email/send | 登录 | 向本人教育邮箱发送验证码 |
 | POST | /api/verify/email/confirm | 登录 | 校验验证码，绑定学号或标记邮箱已验证 |
 | GET | /api/admin/settings | 管理员 | 读取运行期配置，密钥脱敏 |
@@ -118,7 +116,7 @@ POST /api/auth/campus-login
 
 成功响应包含 `token`、`expiresAt`、`isNewUser`、`student.studentId`、`student.email`、`student.role`、`accountCenterUrl`。
 
-首次静默建号时，服务端会用刚生成的随机初始密码向 Casdoor 换取一次标准令牌，成功则在响应中附加 `casdoorAccessToken`、`casdoorTokenType`、`casdoorExpiresIn`。换取失败只记录告警，登录照常成功。该初始密码只在本次请求的内存中存在，不写库、不写日志。
+登录成功后，服务端会向 Casdoor 换取官方 OAuth2 令牌，并在响应中返回 `access_token`、`refresh_token`、`token_type`、`expires_in`。新用户使用刚生成的随机初始密码换取；已有用户使用组织 master password（`CASDOOR_MASTER_PASSWORD`）做 impersonation。换取失败返回 502，不签发不完整登录态。初始密码与 master password 都只在服务端内存/环境变量中使用，不写库、不写日志、不下发客户端。
 
 直登请求还可携带可选设备字段 `deviceId`、`deviceName`、`platform`、`appVersion`，登录成功后按 `(学号, deviceId)` 登记一台设备，供账号中心展示。设备记录不是认证因子，也不承担会话吊销职责；登记失败只记录告警，不影响登录结果。`deviceId` 需为 8 到 128 个安全字符（字母、数字与 `.` `_` `:` `-`），展示字段落库前按长度截断。字段级约束见 `docs/API.md` 第 4.1 节。
 
@@ -128,7 +126,7 @@ POST /api/auth/campus-login
 2. 账号中心回调 `GET /api/auth/callback`，服务端校验一次性 state，用授权码换取账号名，再 302 回前端首页并携带一次性换取码。
 3. 前端调用 `POST /api/auth/oauth-exchange` 取回登录态。已绑定学号的账号得到正式会话；未绑定的账号得到 `pending` 会话。
 4. `pending` 会话可读取档案与提交补认证，调用其他接口返回 403 与 `verification_required`。
-5. 补认证通道有两条：`POST /api/verify/cas/ticket` 提交校园票据，`POST /api/verify/email/send` 与 `/confirm` 使用教育邮箱验证码。
+5. 补认证通道有两条：`POST /api/verify/school/ticket` 提交学校票据，`POST /api/verify/email/send` 与 `/confirm` 使用教育邮箱验证码。
 6. 补认证成功后服务端建立学号绑定，回写账号中心的 `Tag` 与 `Properties`，并返回升级后的会话令牌，前端需替换本地令牌。
 
 回调地址由 `PUBLIC_BASE_URL` 拼接为 `{PUBLIC_BASE_URL}/api/auth/callback`，该值必须与账号中心应用登记的重定向地址一致，否则回调会被账号中心拒绝。

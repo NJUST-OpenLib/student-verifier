@@ -38,6 +38,14 @@ type PasswordTokenProvider interface {
 	PasswordGrant(ctx context.Context, username, password string) (*ExternalToken, error)
 }
 
+// UserCenterTokenProvider 为已存在账号换取梨课程用户中心官方令牌。
+//
+// 实现必须只在服务端使用高权限凭据（例如 Casdoor 组织 master password），
+// 不能把该凭据下发给客户端。
+type UserCenterTokenProvider interface {
+	UserCenterToken(ctx context.Context, username string) (*ExternalToken, error)
+}
+
 // Account 是账号中心返回的账号身份快照。
 type Account struct {
 	Name        string

@@ -3,7 +3,7 @@
 > **版本**：v2.2（以实现为准的修订版）
 > **目标域名**：`https://verify.njust.store`
 > **上游身份中心**：`https://auth2.njust.store`（Casdoor）
-> **学校统一身份认证**：`https://ids.njust.edu.cn/authserver`（金智 CAS 3.0）
+> **学校统一身份认证**：`https://ids.njust.edu.cn/authserver`（金智学校系统 3.0）
 > **交付形态**：单个 Go 二进制文件，内嵌 HTML 前端，使用纯 Go SQLite 驱动，无外部运行时依赖
 
 本文件描述当前已交付代码的实际形态。与初版 v2.0 的差异集中记录在附录 A。
@@ -29,16 +29,16 @@
 
 ### 1.1 核心设计原则
 
-1. **零注册门槛**：用户从应用内 WebView 或 Web 课表取得学校金智 CAS 一次性票据（`ST-` 开头）后调用直登接口。服务端向学校 `p3/serviceValidate` 核销票据，按学号在 Casdoor 静默建号，写入 `verified_student` 标签，随即签发本服务会话令牌。
+1. **零注册门槛**：用户从应用内 WebView 或 Web 课表取得学校金智学校系统 一次性票据（`ST-` 开头）后调用直登接口。服务端向学校 `p3/serviceValidate` 核销票据，按学号在 Casdoor 静默建号，写入 `verified_student` 标签，随即签发本服务会话令牌。
 2. **账号能力交接**：用户在用户中心免旧密码设置独立密码，并跳转 Casdoor 账号中心绑定微信、QQ 与手机号。此后可脱离学校内网登录。
-3. **三通道认证与防重放隔离**：校内直登、CAS 票据补认证、教育邮箱验证码补认证三条通道并存。数据库层以 `student_id` 主键与 `casdoor_user` 唯一索引保证「1 个账号中心账号对应 1 个学号」。
+3. **三通道认证与防重放隔离**：校内直登、学校票据补认证、教育邮箱验证码补认证三条通道并存。数据库层以 `student_id` 主键与 `casdoor_user` 唯一索引保证「1 个账号中心账号对应 1 个学号」。
 4. **配置分层与热更新**：`.env` 只承载引导配置，进程启动读取一次；CAS 地址、域名白名单、邮箱后缀、SMTP 全套、验证码策略、会话有效期、票据保留时长一律存放在 SQLite 的 `system_settings` 表，由后台接口热更新，写库后立即失效进程内缓存，不依赖重启。
 5. **开源优先**：底层能力全部使用成熟库，不自行实现协议解析、加密算法与邮件传输。
 
 ### 1.2 全链路交互时序
 
 ```text
-[用户端]                 [student-verifier]                  [Casdoor]              [学校 CAS]        [SMTP]
+[用户端]                 [student-verifier]                  [Casdoor]              [学校系统]        [SMTP]
    │                            │                                │                     │                │
    ├─1. POST /api/auth/campus-login（rawUrl 或 ticket+service）──►│                     │                │
    │                            ├─2. GET /p3/serviceValidate ───────────────────────►│                │
@@ -55,7 +55,7 @@
    │                            ├─12. 已绑定：正式会话；未绑定：待补认证会话              │                │
    │◄─13. 302 至前端，携带一次性换取码 ────────────────────────────┤                 │                │
    │                            │                                │                     │                │
-   ├─14. POST /api/verify/cas/ticket 或 /api/verify/email/* ──────►│                     │                │
+   ├─14. POST /api/verify/school/ticket 或 /api/verify/email/* ──────►│                     │                │
    │                            ├─15. 建立学号绑定                  │                     │                │
    │                            ├─16. UpdateUser 回写 Tag 与 Properties ───────────────►│                │
    │                            ├─17. 重新签发正式会话令牌          │                     │                │
@@ -119,7 +119,7 @@ student-verifier/
 │   │   ├── profile.go              学生档案、票据核销、学号绑定
 │   │   ├── verification.go         邮箱验证码
 │   │   └── audit.go                审计日志
-│   ├── cas/client.go               CAS 3.0 票据核销，JSON 与 XML 双格式解析
+│   ├── cas/client.go               学校系统 3.0 票据核销，JSON 与 XML 双格式解析
 │   ├── identity/
 │   │   ├── provider.go             身份中心接口与可选能力接口
 │   │   └── casdoor.go              Casdoor 实现：建号、设密、换票、OAuth 换取、属性回写
@@ -130,7 +130,7 @@ student-verifier/
 │       ├── middleware.go           请求标识、日志、恢复、安全头、CORS、鉴权、角色校验
 │       ├── response.go             统一响应信封与错误码
 │       ├── handlers.go             直登、档案、设密、邮箱验证码
-│       ├── verify.go               CAS 票据补认证
+│       ├── verify.go               学校票据补认证
 │       ├── ticket.go               票据入参解析（rawUrl 拆票）
 │       ├── oauth.go                Casdoor OAuth2 授权、回调与换取
 │       ├── admin.go                配置管理与概览
@@ -177,7 +177,7 @@ PRAGMA foreign_keys = ON;
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
-| `cas.base_url` | `https://ids.njust.edu.cn/authserver` | 学校 CAS 基地址 |
+| `cas.base_url` | `https://ids.njust.edu.cn/authserver` | 学校系统 基地址 |
 | `cas.allowed_hosts` | `bkjw.njust.edu.cn,ehall2.njust.edu.cn` | 允许核销的 service 域名，逗号分隔 |
 | `email.allowed_suffix` | `@njust.edu.cn` | 教育邮箱后缀 |
 | `smtp.host` | 空 | SMTP 服务器 |
@@ -297,7 +297,7 @@ PRAGMA foreign_keys = ON;
 | `not_found` | 404 | 资源或接口不存在 |
 | `conflict` | 409 | 票据重放，或账号中心账号已被其他学号占用 |
 | `rate_limited` | 429 | 触发限流或发码冷却 |
-| `upstream_failed` | 502 | 学校 CAS、账号中心或 SMTP 侧失败 |
+| `upstream_failed` | 502 | 学校系统、账号中心或 SMTP 侧失败 |
 | `internal_error` | 500 | 服务内部错误 |
 | `unhealthy` | 503 | 仅用于 `/healthz`，数据库不可用 |
 
@@ -334,7 +334,7 @@ PRAGMA foreign_keys = ON;
 
 #### 3. `POST /api/auth/campus-login`
 
-无需令牌。核销学校 CAS 票据，静默建号并签发会话令牌。
+无需令牌。核销学校系统 票据，静默建号并签发会话令牌。
 
 请求体，两种写法择一：
 
@@ -360,9 +360,10 @@ PRAGMA foreign_keys = ON;
     "isNewUser": true,
     "student": {"studentId": "2026000001", "email": "2026000001@njust.edu.cn", "emailVerified": false, "role": "student"},
     "accountCenterUrl": "https://auth2.njust.store/account",
-    "casdoorAccessToken": "仅首次建号且换取成功时出现",
-    "casdoorTokenType": "Bearer",
-    "casdoorExpiresIn": 7199
+    "access_token": "梨课程用户中心官方 access_token",
+    "refresh_token": "梨课程用户中心官方 refresh_token",
+    "token_type": "Bearer",
+    "expires_in": 7199
   }
 }
 ```
@@ -436,7 +437,7 @@ PRAGMA foreign_keys = ON;
     "student": {"studentId": "2026000001", "email": "2026000001@njust.edu.cn", "emailVerified": true, "role": "student"},
     "casdoorUser": "2026000001",
     "account": {"centerUrl": "https://auth2.njust.store/account", "casdoorUser": "2026000001"},
-    "bindings": {"casBound": true, "emailBound": true}
+    "bindings": {"schoolBound": true, "emailBound": true}
   }
 }
 ```
@@ -444,10 +445,10 @@ PRAGMA foreign_keys = ON;
 待补认证会话：
 
 ```json
-{"ok": true, "data": {"pending": true, "student": null, "casdoorUser": "wechat_abc123", "account": {"centerUrl": "...", "casdoorUser": "wechat_abc123"}, "bindings": {"casBound": false, "emailBound": false}}}
+{"ok": true, "data": {"pending": true, "student": null, "casdoorUser": "wechat_abc123", "account": {"centerUrl": "...", "casdoorUser": "wechat_abc123"}, "bindings": {"schoolBound": false, "emailBound": false}}}
 ```
 
-`bindings.casBound` 表示存在 CAS 账号记录，`bindings.emailBound` 表示教育邮箱已验证。`student.role` 取值 `student` 或 `admin`。
+`bindings.schoolBound` 表示存在 学校系统账号记录，`bindings.emailBound` 表示教育邮箱已验证。`student.role` 取值 `student` 或 `admin`。
 
 #### 8. `POST /api/user/set-password`
 
@@ -465,7 +466,7 @@ PRAGMA foreign_keys = ON;
 
 ### 5.4 补认证接口
 
-#### 9. `POST /api/verify/cas/ticket`
+#### 9. `POST /api/verify/school/ticket`
 
 已绑定会话用于复核，待补认证会话用于建立绑定。请求体与接口 3 相同。
 
@@ -598,7 +599,7 @@ PRAGMA foreign_keys = ON;
 4. **OAuth 换取身份**：`ExchangeCode` 先调用 `GetOAuthToken(code, "")` 取得访问令牌，再用 `ParseJwtToken` 以 `CASDOOR_CERTIFICATE` 在本地验签并解析，从令牌中取得账号名。不调用任何以“当前登录用户”为前提的管理接口，因此不受 Casdoor 逐请求授权策略影响。取得账号名后再调用一次 `GetUser` 补全头像与属性，该步骤失败只告警并回退到令牌内的字段，不阻断登录。`CASDOOR_CERTIFICATE` 为必填项，启动时校验其可解析。
 5. **属性回写**：`MarkVerified` 先 `GetUser` 取回完整账号，仅增量修改 `Tag = verified_student`、`IsVerified = true`、`Properties["student_id"]`、`Properties["verified_by"]`，再 `UpdateUser` 回写。不构造不完整对象，避免清空未触及的字段。
 
-### 6.2 CAS 票据验签与防重放
+### 6.2 学校票据验签与防重放
 
 1. **协议**：请求 `{cas.base_url}/p3/serviceValidate?service=<encoded>&ticket=<ticket>&format=JSON`，超时 10 秒，禁止跟随重定向。响应优先按 JSON 解析，失败时回退 XML 解析。
 2. **结果区分**：`authenticationFailure` 映射为 `ErrInvalidTicket`（业务失败，返回 401）；网络或解析异常映射为上游故障（返回 502）。
@@ -646,7 +647,7 @@ PRAGMA foreign_keys = ON;
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | Phase 1 | 基础骨架、配置分层、SQLite 初始化与迁移 | 已完成 |
-| Phase 2 | CAS 票据核销、service 白名单、双格式解析、单元测试 | 已完成 |
+| Phase 2 | 学校票据核销、service 白名单、双格式解析、单元测试 | 已完成 |
 | Phase 3 | Casdoor 集成、静默建号、会话令牌、免旧密码设密 | 已完成 |
 | Phase 4 | 邮箱验证码、Mock 与真实 SMTP、管理员配置热更新 | 已完成 |
 | Phase 5 | 内嵌单页前端与全链路联调 | 已完成 |
@@ -709,7 +710,7 @@ PRAGMA foreign_keys = ON;
 | 管理员判定 | `ADMIN_USER_IDS=built-in/admin` | `ADMIN_STUDENT_IDS=学号` |
 | 前端 | Tailwind CSS v3 与 Alpine.js v3 | Vue 3 全局构建版与 Tailwind CSS Play CDN |
 | 公开状态接口 | `GET /api/system/public-info` | 已取消，概览接口替代 |
-| 存量用户复验 | `POST /api/verify/cas/ticket` | 已实现，见 5.4 节接口 9 |
+| 存量用户复验 | `POST /api/verify/school/ticket` | 已实现，见 5.4 节接口 9 |
 
 ### 偏差 3：v2.2 新增能力与安全取舍（已确认）
 
@@ -739,11 +740,11 @@ GOPROXY=https://goproxy.cn,direct go mod tidy
 1. `GET /healthz` 返回 `status` 为 `ok`，日志中不出现密钥、密码与验证码。
 2. `POST /api/auth/campus-login` 使用真实票据返回 `token`，重复提交同一票据返回 409。
 3. 使用非白名单 `service` 调用直登接口返回 400，日志记录一条拒绝记录。
-4. 首次建号时若换取成功，响应包含 `casdoorAccessToken`；换取失败时响应仍为 200，日志出现一条告警。
+4. 登录成功后响应包含用户中心官方 `access_token` / `refresh_token`；换取失败返回 502，不返回本地 `token`。
 5. `GET /api/auth/login-url` 返回的 `authorizeUrl` 中 `redirect_uri` 与 `PUBLIC_BASE_URL` 一致。
 6. 未绑定学号的账号中心账号登录后 `GET /api/user/profile` 返回 `pending` 为 `true`。
 7. 待补认证会话调用 `POST /api/user/set-password` 返回 403 与 `verification_required`。
-8. 提交 CAS 票据补认证后响应带新 `token`，用新令牌访问档案时 `pending` 为 `false`。
+8. 提交 学校票据补认证后响应带新 `token`，用新令牌访问档案时 `pending` 为 `false`。
 9. 教育邮箱补认证成功后账号中心对应账号的 `Tag` 为 `verified_student`，`Properties` 含 `student_id`。
 10. 同一账号中心账号绑定第二个学号返回 409。
 11. 修改 `smtp.host` 后立即调用 `POST /api/admin/settings/smtp-test` 生效，无需重启。

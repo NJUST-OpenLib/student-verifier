@@ -73,11 +73,11 @@ func TestCampusLoginRejectsForeignHostRawURL(t *testing.T) {
 	}
 }
 
-func TestVerifyCASTicketBindsPendingSession(t *testing.T) {
+func TestVerifySchoolTicketBindsPendingSession(t *testing.T) {
 	env := newTestEnv(t)
 	token := pendingSession(t, env, "wechat_abc")
 
-	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", map[string]string{
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", map[string]string{
 		"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-student",
 	}, token)
 	if status != http.StatusOK || !response.OK {
@@ -113,11 +113,11 @@ func TestVerifyCASTicketBindsPendingSession(t *testing.T) {
 	}
 }
 
-func TestVerifyCASTicketRejectsMismatchedStudent(t *testing.T) {
+func TestVerifySchoolTicketRejectsMismatchedStudent(t *testing.T) {
 	env := newTestEnv(t)
 	token, _ := login(t, env.router, "ST-good")
 
-	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", map[string]string{
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", map[string]string{
 		"ticket":  "ST-student",
 		"service": "https://bkjw.njust.edu.cn/index",
 	}, token)
@@ -129,16 +129,16 @@ func TestVerifyCASTicketRejectsMismatchedStudent(t *testing.T) {
 	}
 }
 
-func TestVerifyCASTicketRejectsReusedTicket(t *testing.T) {
+func TestVerifySchoolTicketRejectsReusedTicket(t *testing.T) {
 	env := newTestEnv(t)
 	token := pendingSession(t, env, "wechat_abc")
 
 	body := map[string]string{"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-student"}
-	if status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", body, token); status != http.StatusOK {
+	if status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", body, token); status != http.StatusOK {
 		t.Fatalf("首次补认证失败: %d %+v", status, response.Error)
 	}
 
-	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", body, token)
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", body, token)
 	if status != http.StatusConflict {
 		t.Fatalf("重复提交应当返回 409，实际状态码 %d", status)
 	}
@@ -147,7 +147,7 @@ func TestVerifyCASTicketRejectsReusedTicket(t *testing.T) {
 	}
 }
 
-func TestVerifyCASTicketRejectsOccupiedCasdoorAccount(t *testing.T) {
+func TestVerifySchoolTicketRejectsOccupiedCasdoorAccount(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
@@ -159,7 +159,7 @@ func TestVerifyCASTicketRejectsOccupiedCasdoorAccount(t *testing.T) {
 	}
 
 	token := pendingSession(t, env, "wechat_abc")
-	status, response := call(t, env.router, http.MethodPost, "/api/verify/cas/ticket", map[string]string{
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", map[string]string{
 		"rawUrl": "https://bkjw.njust.edu.cn/index?ticket=ST-student",
 	}, token)
 	if status != http.StatusConflict {

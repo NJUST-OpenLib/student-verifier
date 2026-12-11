@@ -16,15 +16,12 @@ const (
 
 // 领域错误。
 var (
-	ErrTicketReused      = errors.New("票据已被使用")
-	ErrProfileNotFound   = errors.New("学生档案不存在")
-	ErrCodeNotFound      = errors.New("验证码不存在或已失效")
-	ErrCodeConsumed      = errors.New("验证码已使用")
-	ErrCasdoorUserBound  = errors.New("该账号中心账号已绑定其他学号")
-	ErrDeviceNotFound    = errors.New("设备记录不存在")
-	ErrSSOTicketNotFound = errors.New("SSO 票据不存在")
-	ErrSSOTicketUsed     = errors.New("SSO 票据已被使用")
-	ErrSSOTicketExpired  = errors.New("SSO 票据已过期")
+	ErrTicketReused     = errors.New("票据已被使用")
+	ErrProfileNotFound  = errors.New("学生档案不存在")
+	ErrCodeNotFound     = errors.New("验证码不存在或已失效")
+	ErrCodeConsumed     = errors.New("验证码已使用")
+	ErrCasdoorUserBound = errors.New("该账号中心账号已绑定其他学号")
+	ErrDeviceNotFound   = errors.New("设备记录不存在")
 )
 
 // Store 封装全部数据访问逻辑。

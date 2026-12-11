@@ -136,23 +136,6 @@ var migrations = []struct {
 			   ON student_devices(student_id, last_seen_at DESC)`,
 		},
 	},
-	{
-		version: 4,
-		name:    "一次性 SSO 票据",
-		// 只存票据哈希，不存明文；消费后保留 consumed_at 以满足审计与重放识别。
-		stmts: []string{
-			`CREATE TABLE IF NOT EXISTS sso_tickets (
-				ticket_hash TEXT PRIMARY KEY,
-				student_id  TEXT NOT NULL,
-				client_id   TEXT NOT NULL,
-				created_at  TEXT NOT NULL,
-				expires_at  TEXT NOT NULL,
-				consumed_at TEXT
-			)`,
-			`CREATE INDEX IF NOT EXISTS idx_sso_tickets_expires
-			   ON sso_tickets(expires_at)`,
-		},
-	},
 }
 
 // Migrate 按版本号顺序执行建表语句，已执行的版本会跳过。

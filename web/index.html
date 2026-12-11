@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>南理工校园账号中心</title>
+<title>梨课程用户中心</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
 <style>
@@ -19,7 +19,7 @@
   <header class="sticky top-0 z-20 bg-white border-b border-gray-200">
     <div class="mx-auto w-full max-w-3xl px-4 py-2.5 flex items-center gap-3">
       <div class="min-w-0 flex-1">
-        <p class="text-sm font-semibold truncate">南理工校园账号中心</p>
+        <p class="text-sm font-semibold truncate">梨课程用户中心</p>
         <p v-if="headerIdentity" class="text-xs text-gray-500 truncate mt-0.5">{{ headerIdentity }}</p>
       </div>
       <button
@@ -54,8 +54,8 @@
       <!-- 视图一：登录 -->
       <section v-else-if="view === 'login'" class="space-y-4">
         <div class="rounded-lg border border-gray-200 bg-white p-5">
-          <h2 class="text-base font-semibold">账号中心登录</h2>
-          <p class="text-sm text-gray-600 mt-1">通过微信或 QQ 登录账号中心后返回本站。</p>
+          <h2 class="text-base font-semibold">前往梨课程用户中心登录</h2>
+          <p class="text-sm text-gray-600 mt-1">支持独立密码、微信或 QQ 登录，授权后返回本站。</p>
           <p class="text-sm text-gray-600 mt-1" v-if="login.loginUrlExpiresIn > 0">
             授权链接在 {{ Math.round(login.loginUrlExpiresIn / 60) }} 分钟内有效。
           </p>
@@ -65,14 +65,14 @@
             @click="openAuthorize"
             :disabled="login.loginUrlBusy"
             class="mt-4 w-full sm:w-auto rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
-            {{ login.loginUrlBusy ? '正在获取授权链接' : '打开账号中心授权' }}
+            {{ login.loginUrlBusy ? '正在获取授权链接' : '前往梨课程用户中心登录' }}
           </button>
           <p v-if="login.loginUrlError" class="text-sm text-red-600 mt-2 break-any">{{ login.loginUrlError }}</p>
         </div>
 
         <div class="rounded-lg border border-gray-200 bg-white px-4 py-3">
           <p class="text-xs text-gray-500 leading-relaxed">
-            首次使用本服务的同学，登录后需绑定学号，绑定通道为校园统一身份认证或南京理工大学教育邮箱。
+            首次使用本服务的同学，登录后需绑定学号，绑定通道为南京理工大学教育邮箱。
           </p>
         </div>
       </section>
@@ -94,41 +94,8 @@
       <section v-else-if="view === 'pending'" class="space-y-4">
         <div class="rounded-lg border border-gray-200 bg-white p-4">
           <h2 class="text-base font-semibold">待补认证</h2>
-          <p class="text-sm text-gray-600 mt-1">当前账号尚未绑定学号。完成下列任一通道即可使用全部功能。</p>
-          <p class="text-sm text-gray-500 mt-1 break-any" v-if="casdoorUserLine">账号中心标识：{{ casdoorUserLine }}</p>
-        </div>
-
-        <!-- 校园票据补认证 -->
-        <div class="rounded-lg border border-gray-200 bg-white p-4">
-          <h2 class="text-base font-semibold">校园票据补认证</h2>
-          <p class="text-sm text-gray-600 mt-1">复制校园统一身份认证回跳后地址栏中的完整地址。</p>
-
-          <label for="pending-raw" class="block text-sm text-gray-700 mt-3 mb-1">带回跳参数的地址</label>
-          <textarea
-            id="pending-raw"
-            v-model="ticket.rawUrl"
-            rows="3"
-            spellcheck="false"
-            class="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm break-any focus:outline-none focus:ring-2 focus:ring-blue-500"
-            placeholder="https://bkjw.njust.edu.cn/index?ticket=ST-123"></textarea>
-          <p v-if="ticket.error" class="text-sm text-red-600 mt-1 break-any">{{ ticket.error }}</p>
-
-          <div class="mt-3 flex flex-col gap-2 sm:flex-row">
-            <button
-              type="button"
-              @click="submitTicket"
-              :disabled="ticket.busy || !ticket.rawUrl.trim()"
-              class="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed">
-              {{ ticket.busy ? '提交中' : '提交票据' }}
-            </button>
-            <button
-              type="button"
-              @click="fillCurrentUrlIntoTicket"
-              :disabled="ticket.busy"
-              class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
-              使用当前页面地址
-            </button>
-          </div>
+          <p class="text-sm text-gray-600 mt-1">当前账号尚未绑定学号。请先完成教育邮箱核验，再使用全部功能。</p>
+          <p class="text-sm text-gray-500 mt-1 break-any" v-if="casdoorUserLine">梨课程用户中心标识：{{ casdoorUserLine }}</p>
         </div>
 
         <!-- 教育邮箱补认证 -->
@@ -272,7 +239,7 @@
                 @click="openAccountCenter"
                 :disabled="!account.centerUrl"
                 class="rounded-lg bg-white text-gray-700 border border-gray-200 px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed">
-                前往账号中心
+                前往梨课程用户中心
               </button>
               <button
                 v-if="!bindings.emailBound"
@@ -622,7 +589,7 @@
         </template>
       </section>
 
-      <p class="text-xs text-gray-400 text-center pt-2">南理工校园账号中心</p>
+      <p class="text-xs text-gray-400 text-center pt-2">梨课程用户中心</p>
     </div>
   </main>
 </div>
@@ -680,12 +647,6 @@
         loginUrlBusy: false,
         loginUrlError: '',
         loginUrlExpiresIn: 0
-      });
-
-      var ticket = reactive({
-        rawUrl: '',
-        busy: false,
-        error: ''
       });
 
       var email = reactive({
@@ -985,8 +946,6 @@
       function resetLoginForms() {
         login.loginUrlError = '';
         login.loginUrlExpiresIn = 0;
-        ticket.rawUrl = '';
-        ticket.error = '';
         email.studentId = '';
         email.studentIdError = '';
         email.code = '';
@@ -1019,11 +978,6 @@
       }
 
       /* ---------- 登录 ---------- */
-
-      function fillCurrentUrlIntoTicket() {
-        ticket.rawUrl = window.location.href;
-        ticket.error = '';
-      }
 
       function openAuthorize() {
         login.loginUrlBusy = true;
@@ -1087,31 +1041,6 @@
       }
 
       /* ---------- 待补认证 ---------- */
-
-      function submitTicket() {
-        var raw = ticket.rawUrl.trim();
-        if (!raw) {
-          ticket.error = '请先粘贴带有回跳参数的地址';
-          return;
-        }
-        ticket.busy = true;
-        ticket.error = '';
-        request('/api/verify/cas/ticket', { method: 'POST', body: { rawUrl: raw } })
-          .then(function (data) {
-            applyToken(data.token);
-            ticket.rawUrl = '';
-            notify('校园票据已完成核销', 'info');
-            return loadProfile();
-          })
-          .catch(function (err) {
-            if (!err.silent) {
-              ticket.error = err.message;
-            }
-          })
-          .then(function () {
-            ticket.busy = false;
-          });
-      }
 
       function sendEmailCode() {
         email.sendError = '';
@@ -1611,9 +1540,9 @@
       var badges = computed(function () {
         return [
           {
-            name: '校园认证',
-            ok: !!bindings.value.casBound,
-            text: bindings.value.casBound ? '已通过校园统一身份认证' : '未使用校园票据认证'
+            name: '学校认证',
+            ok: !!bindings.value.schoolBound,
+            text: bindings.value.schoolBound ? '已通过学校系统认证' : '未使用学校系统认证'
           },
           {
             name: '教育邮箱',
@@ -1621,9 +1550,9 @@
             text: bindings.value.emailBound ? '教育邮箱已验证' : '教育邮箱未验证'
           },
           {
-            name: '账号中心',
+            name: '梨课程用户中心',
             ok: !!account.value.casdoorUser,
-            text: account.value.casdoorUser ? '已关联账号中心账号' : '未关联账号中心账号'
+            text: account.value.casdoorUser ? '已关联梨课程用户中心' : '未关联梨课程用户中心'
           }
         ];
       });
@@ -1690,7 +1619,6 @@
       return {
         state: state,
         login: login,
-        ticket: ticket,
         email: email,
         password: password,
         nickname: nickname,
@@ -1730,8 +1658,6 @@
           set: function (value) { state.emailCardOpen = value; }
         }),
         openAuthorize: openAuthorize,
-        fillCurrentUrlIntoTicket: fillCurrentUrlIntoTicket,
-        submitTicket: submitTicket,
         sendEmailCode: sendEmailCode,
         confirmEmailCode: confirmEmailCode,
         saveNickname: saveNickname,

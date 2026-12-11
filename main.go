@@ -13,13 +13,13 @@ import (
 	"time"
 
 	"github.com/njust-store/student-verifier/internal/auth"
-	"github.com/njust-store/student-verifier/internal/cas"
 	"github.com/njust-store/student-verifier/internal/config"
 	"github.com/njust-store/student-verifier/internal/db"
 	"github.com/njust-store/student-verifier/internal/httpapi"
 	"github.com/njust-store/student-verifier/internal/identity"
 	"github.com/njust-store/student-verifier/internal/logger"
 	"github.com/njust-store/student-verifier/internal/mail"
+	"github.com/njust-store/student-verifier/internal/schoolauth"
 	"github.com/njust-store/student-verifier/internal/settings"
 	"github.com/njust-store/student-verifier/internal/store"
 	"github.com/njust-store/student-verifier/web"
@@ -84,21 +84,21 @@ func run() error {
 
 	provider := identity.NewCasdoor(cfg.Casdoor, log)
 	sender := mail.NewSender(log)
-	validator := cas.NewValidator(func(ctx context.Context) string {
-		return settingsService.CASBaseURL(ctx)
+	validator := schoolauth.NewValidator(func(ctx context.Context) string {
+		return settingsService.SchoolAuthBaseURL(ctx)
 	}, 10*time.Second)
 
 	router := httpapi.NewRouter(httpapi.Deps{
-		Config:   cfg,
-		Logger:   log,
-		Settings: settingsService,
-		Store:    dataStore,
-		Tokens:   issuer,
-		Identity: provider,
-		Mailer:   sender,
-		CAS:      validator,
-		Version:  version,
-		Assets:   web.Files,
+		Config:     cfg,
+		Logger:     log,
+		Settings:   settingsService,
+		Store:      dataStore,
+		Tokens:     issuer,
+		Identity:   provider,
+		Mailer:     sender,
+		SchoolAuth: validator,
+		Version:    version,
+		Assets:     web.Files,
 	})
 
 	server := &http.Server{
@@ -177,14 +177,10 @@ func housekeeping(ctx context.Context, log *slog.Logger, dataStore *store.Store,
 			if codeErr != nil {
 				log.Warn("清理验证码失败", "error", codeErr.Error())
 			}
-			ssoTickets, ssoErr := dataStore.PurgeSSOTickets(purgeCtx, time.Now().UTC().Add(-24*time.Hour))
-			if ssoErr != nil {
-				log.Warn("清理 SSO 票据失败", "error", ssoErr.Error())
-			}
 			cancel()
 
-			if err == nil || codeErr == nil || ssoErr == nil {
-				log.Info("清理过期数据", "tickets", removed, "codes", codes, "sso_tickets", ssoTickets)
+			if err == nil || codeErr == nil {
+				log.Info("清理过期数据", "tickets", removed, "codes", codes)
 			}
 		}
 	}

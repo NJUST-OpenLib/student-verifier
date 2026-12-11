@@ -9,24 +9,24 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/njust-store/student-verifier/internal/auth"
-	"github.com/njust-store/student-verifier/internal/cas"
 	"github.com/njust-store/student-verifier/internal/config"
 	"github.com/njust-store/student-verifier/internal/identity"
+	"github.com/njust-store/student-verifier/internal/schoolauth"
 	"github.com/njust-store/student-verifier/internal/settings"
 	"github.com/njust-store/student-verifier/internal/store"
 )
 
 // Deps 汇聚路由所需的全部依赖。
 type Deps struct {
-	Config   *config.Config
-	Logger   *slog.Logger
-	Settings *settings.Service
-	Store    *store.Store
-	Tokens   *auth.Issuer
-	Identity identity.Provider
-	Mailer   Mailer
-	CAS      *cas.Validator
-	Version  string
+	Config     *config.Config
+	Logger     *slog.Logger
+	Settings   *settings.Service
+	Store      *store.Store
+	Tokens     *auth.Issuer
+	Identity   identity.Provider
+	Mailer     Mailer
+	SchoolAuth *schoolauth.Validator
+	Version    string
 	// Assets 是内嵌前端资源，为空时根路径返回服务标识 JSON。
 	Assets fs.FS
 }
@@ -54,7 +54,7 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 		deps.Tokens,
 		deps.Identity,
 		deps.Mailer,
-		deps.CAS,
+		deps.SchoolAuth,
 	)
 
 	engine.Use(
@@ -77,8 +77,6 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 	api.GET("/auth/login-url", handlers.loginURL)
 	api.GET("/auth/callback", handlers.oauthCallback)
 	api.POST("/auth/oauth-exchange", handlers.oauthExchange)
-	// 第三方服务端核验一次性 ticket；客户端凭 secret 调用，不接 Bearer。
-	api.POST("/auth/sso/exchange", handlers.ssoExchange)
 
 	user := api.Group("/user", handlers.authRequired())
 	user.GET("/profile", handlers.profile)
@@ -89,12 +87,8 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 	user.POST("/devices", handlers.studentRequired(), handlers.upsertDevice)
 	user.DELETE("/devices/:id", handlers.studentRequired(), handlers.deleteDevice)
 
-	sso := api.Group("/auth/sso", handlers.authRequired())
-	sso.POST("/ticket", handlers.studentRequired(), handlers.ssoIssueTicket)
-	sso.GET("/clients", handlers.studentRequired(), handlers.ssoClients)
-
 	verify := api.Group("/verify", handlers.authRequired())
-	verify.POST("/cas/ticket", handlers.verifyCASTicket)
+	verify.POST("/school/ticket", handlers.verifySchoolTicket)
 	verify.POST("/email/send", handlers.sendEmailCode)
 	verify.POST("/email/confirm", handlers.confirmEmailCode)
 

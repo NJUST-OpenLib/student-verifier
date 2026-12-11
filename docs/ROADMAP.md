@@ -1,249 +1,128 @@
-# 用户中心改造计划
+# 梨课程校园统一身份认证与账号体系改造计划
 
-本文档描述梨课程账号中心一期改造的内容、边界与验收方式。定位、接口字段、数据库结构以 `docs/DESIGN_AND_SPEC.md` 与 `docs/API.md` 为准，本文只写计划。
+> 术语：
+> - **学校系统**：`https://ids.njust.edu.cn`（南京理工大学统一身份认证）
+> - **梨课程用户中心**：`https://auth2.njust.store`（Casdoor，全生态唯一 IdP）
+> - **学籍认证服务**：`https://verify.njust.store`（本服务，只做学籍核验与账号初始化助手）
+> - **第三方校园应用**：食堂点评、课程评价、云备份等业务应用
 
-## 1. 定位
+## 1. 唯一真相源
 
-梨课程体系的统一身份入口。本服务负责三件事：登录、学号身份、角色。
-
-| 层 | 归属 | 职责 |
-|---|---|---|
-| 认证来源 | Casdoor | 密码、微信与 QQ 登录、昵称与头像存储、OAuth2 令牌签发 |
-| 身份与绑定 | 本服务 | 学号与账号中心账号的对应关系、认证状态、角色、审计 |
-| 业务 | 各应用 | 论坛帖子、留言内容、信息共享数据 |
-
-原则：不修改 Casdoor 源码与表结构，只通过其 OpenAPI 读写；本服务不承担凭证管理职责。
-
-## 2. 架构契约
-
-### 2.1 本服务与下游应用的关系
-
-本服务与下游应用之间**没有任何运行时接口耦合**。本服务不提供、也不允许新增任何供下游应用调用的身份查询接口。
-
-学号与认证状态的传递方式是单向写回：本服务在核验学籍后，通过 Casdoor 管理接口把结果写进 Casdoor 用户档案，下游应用登录后解析 Casdoor 签发的令牌即可拿到。
-
-### 2.2 写回字段
-
-核验成功后写入以下字段：
-
-| 字段 | 值 | 说明 |
-|---|---|---|
-| `Tag` | `verified_student` | 认证标签，下游据此判断是否为已认证学生 |
-| `IsVerified` | `true` | 账号中心自身的认证位 |
-| `Properties["student_id"]` | 学号 | 下游唯一的学号来源 |
-| `Properties["verified_by"]` | `student_verifier` | 便于排查是哪个服务写的 |
-
-写入通过 `GetUser` 读取完整用户对象，修改上述字段后调用 `UpdateUser`。不回写其它字段，避免覆盖账号中心侧的并发修改。
-
-### 2.3 Casdoor 应用侧配置
-
-下游应用要拿到学号，Casdoor 应用必须开启自定义令牌内容（Casdoor 界面中为 `JWT-Custom`），并把 `Tag` 与 `Properties` 加入令牌载荷。开启后应用侧解析到的令牌包含：
-
-```json
-{
-  "sub": "202312345",
-  "tag": "verified_student",
-  "properties": {"student_id": "202312345", "verified_by": "student_verifier"}
-}
+```text
+学校系统
+   │ 只被学籍认证服务核验
+   ▼
+学籍认证服务（student-verifier）
+   │ 管理 API 建号 / 回写 Tag、Properties
+   ▼
+梨课程用户中心（Casdoor，唯一账号与 SSO 中心）
+   │ 标准 OAuth2 / OIDC
+   ├──────────────┬──────────────┐
+   ▼              ▼              ▼
+梨课程客户端    第三方 Web     第三方 App / WebView
 ```
 
-`properties` 的键值均为字符串，应用侧自行解析。该配置属于 Casdoor 部署项，本服务不代为修改。
+原则：
 
-### 2.4 写回失败的处理
+1. 第三方应用只配置用户中心的 `Issuer`、`Client ID`、`Client Secret`。
+2. 第三方应用只解析用户中心签发的 JWT，或调用 `/api/userinfo`。
+3. 学籍认证服务不提供任何供第三方运行时调用的身份接口。
+4. 不新增 `SSO_CLIENTS`、自建 ticket、`sso/ticket`、`sso/exchange` 等第二套认证。
+5. 不修改 Casdoor 源码与表结构，只通过 OpenAPI 读写。
 
-写回失败不回滚本地绑定。本地绑定关系是本服务的权威数据，Casdoor 侧字段是投影。写回失败时记录告警并在响应中标记 `casdoorSynced=false`，下次登录时重试写回。
+## 2. 三个核心场景
 
-## 3. 边界
+### A. 客户端全自动静默登录与建号
 
-### 3.1 一期必做
+1. 客户端原生登录学校系统，拿到目标服务的 30 秒一次性 ST；学校密码只在内存瞬时使用。
+2. 客户端调用 `POST /api/auth/campus-login` 提交 ST。
+3. 学籍认证服务核销 ST，调用 Casdoor 管理 API：
+   - 新账号：`Name = 学号`、`Email = 学号@njust.edu.cn`、`Tag = verified_student`、
+     `Properties.student_id = 学号`；
+   - 已有账号：更新认证标签与属性。
+4. 服务端替用户向 Casdoor 换取官方 `access_token` / `refresh_token`：
+   - 新用户：初始随机密码 password grant；
+   - 老用户：组织 master password impersonation（`CASDOOR_MASTER_PASSWORD`，仅服务端）。
+5. `campus-login` 同时返回：
+   - 本服务本地会话 `token`（仅用于 `/api/user/*` 管理接口）；
+   - Casdoor 官方 `access_token`、`refresh_token`、`token_type`、`expires_in`。
+6. 客户端持有官方登录态；换取失败返回 502，不签发不完整登录态。
 
-1. **免旧密码设置站内密码**：`POST /api/user/set-password`，前端提供独立密码设置面板。通过 `POST /api/auth/campus-login` 静默建号的学生，初始密码是后端生成的 32 位随机字符串，学生并不知晓，也无法走 Casdoor 原生改密页（那里要求输入旧密码）。该接口是本服务存在的必要条件之一，不允许列为不做。
-2. **学籍核验结果全量回写 Casdoor**：写入 `Tag`、`IsVerified`、`Properties["student_id"]`、`Properties["verified_by"]`，字段见 2.2。
-3. 用户中心页面改造，身份与认证状态一眼可见。
-4. 昵称展示与修改，写回 Casdoor `DisplayName`。
-5. 头像展示，读取 Casdoor `Avatar`。
-6. 最近登录记录查询。
-7. 登录页删除手动粘贴票据卡片，只保留账号中心登录入口。
+### B. 客户端内打开第三方应用
 
-### 3.2 一期不做
+客户端用官方令牌完成用户中心侧静默授权，向第三方应用交出标准 `?code=xxx`；
+第三方后端用 `Client Secret` 换 token、校验 claims、建立自己的 HttpOnly 会话。
+第三方只需要一套标准 Authorization Code 回调，不写客户端专用分支。
 
-| 项目 | 理由 |
+> 第三方严禁调用 `verify.njust.store`；客户端也不向第三方传递学校 ST 或学校密码。
+
+### C. 浏览器访问与账号全端化
+
+1. 外部浏览器访问第三方应用，跳转 Casdoor 登录（独立密码 / 微信 / QQ）。
+2. 未绑定学号的新账号，登录后进入学籍认证服务网页端，用 `@njust.edu.cn` 邮箱验证码完成核验。
+3. 学籍认证服务提供免旧密码设密：
+   `POST /api/user/set-password` → Casdoor `/api/set-password` → 回写
+   `Properties.has_custom_password=true`。
+4. 昵称修改写回 Casdoor `DisplayName`；最近登录记录由本服务审计表提供。
+
+## 3. 当前实现状态
+
+| 项 | 状态 |
 |---|---|
-| 头像上传 | 需要对象存储与图片处理，属于新增基础设施。一期只展示账号中心已有的头像 |
-| 微信、QQ、手机号的绑定与解绑 | 该流程在 Casdoor 账号页内完成，页面只给外链 `{CASDOOR_ENDPOINT}/account` |
-| 找回密码 | 凭证范畴，由 Casdoor 侧邮箱或短信流程处理，页面给外链 |
-| 在线会话列表、设备下线 | 属于凭证管理，且需要会话表与令牌状态化 |
-| 二次验证 | 凭证范畴，应由账号中心提供 |
-| 账号注销、数据导出 | 涉及学号档案与账号中心账号的删除顺序，另行讨论 |
-| 第三方授权管理 | 授权记录在 Casdoor，不在本服务 |
-| 站内消息、关键操作邮件提醒 | 一期不做，视使用反馈再定 |
-| 学生检索、审计分页 | 管理侧增强，与身份入口定位无关 |
-| 应用注册表与应用密钥 | 应用直连 Casdoor，本服务不做登记 |
-| 任何供下游应用调用的身份查询接口 | 见 2.1，下游只解析 Casdoor 令牌 |
+| `campus-login` 核销 ST、建号/回写、签发本地会话 | 已完成 |
+| `campus-login` 返回 Casdoor 官方 `access_token` / `refresh_token` | 已完成（需配置 master password） |
+| 免旧密码设密、昵称、登录记录 | 已完成 |
+| Vue 3 用户中心页面（登录、待补认证、已登录） | 已完成；登录页已移除手动粘贴票据卡片 |
+| 设备登记接口 | 已完成 |
+| 自建 SSO ticket / exchange | 已删除 |
+| 第三方接入文档 | 本文 + `THIRD_PARTY_INTEGRATION.md` |
+| 客户端官方令牌持久化 / 刷新 | 客户端内存持有；后续按安全存储方案增强 |
 
-## 4. 现状
+## 4. 接口边界
 
-已实现 18 个接口，覆盖校园票据核销、账号中心 OAuth2、待补认证双通道、免旧密码设密、昵称写回、登录记录、运行期配置热更新。前端为单文件 Vue 3 页面，五个视图：初始化、登录、读取失败、待补认证、已登录。
+本服务保留：
 
-现存问题：
+- `POST /api/auth/campus-login`
+- `GET /api/auth/login-url`
+- `POST /api/auth/oauth-exchange`
+- `POST /api/auth/callback`
+- `GET /api/user/profile`
+- `POST /api/user/set-password`
+- `POST /api/user/nickname`
+- `GET /api/user/login-history`
+- 设备接口、补认证接口、管理接口
 
-1. 登录页要求用户从地址栏复制带票据的完整地址粘回，不是正常用户中心的形态。
-2. 已登录页面是单列卡片堆叠，没有分区，没有身份区，认证状态埋在字段列表里。
-3. 昵称与头像未展示，档案接口不返回。
-4. 用户无法查看自己的登录历史。
-5. 密码设置只在接口层存在，页面没有入口。
+本服务明确不提供：
 
-## 5. 一期：用户中心改造
+- `SSO_CLIENTS` / 应用注册表 / 应用密钥；
+- 任何 `sso/ticket`、`sso/exchange`、第三方身份查询接口；
+- 第三方运行时依赖的 JWKS 或令牌签发。
 
-### 5.1 目标
+## 5. 验收
 
-页面从「认证状态查询页」改为「身份入口」。新增两个接口，补全档案响应字段，不新增数据表。
+1. `gofmt -l .`、`go vet ./...`、`go test ./...` 通过。
+2. 新用户 `campus-login` 返回官方 `access_token`，用其调用 Casdoor
+   `/api/userinfo` 能读到 `tag=verified_student` 与 `properties.student_id`。
+3. 老用户重复登录同样返回官方令牌；未配置 master password 时返回 502。
+4. 任意第三方应用按 `THIRD_PARTY_INTEGRATION.md` 接入，不调用本服务。
+5. 浏览器登录页只出现用户中心登录入口，不再有手动粘贴 ST 卡片。
+6. 设置独立密码、修改昵称、查看登录记录、设备列表均可用。
+7. 代码与文档中不再出现 `sso/ticket`、`sso/exchange`、`SSO_CLIENTS`。
 
-### 5.2 页面结构
+## 6. 上线前置
 
-| 区域 | 内容 |
-|---|---|
-| 页头 | 产品名，右侧退出登录 |
-| 登录页 | 仅保留账号中心登录，删除校园直登卡片 |
-| 身份区 | 头像、昵称、学号、角色徽标 |
-| 认证与绑定 | 三项状态徽标：校园认证、教育邮箱、账号中心 |
-| 账号管理 | 昵称编辑、密码设置面板、账号中心外链（微信与 QQ 绑定、找回密码） |
-| 最近登录 | 最近 10 条登录与认证事件，空状态给提示 |
-| 管理员工具 | 仅管理员可见：配置、概览、发信测试 |
+1. Casdoor 应用开启 JWT-Custom，把 `Tag` 与 `Properties` 加入令牌载荷。
+2. 配置 `CASDOOR_MASTER_PASSWORD`（与 Casdoor 组织 master password 一致）。
+3. 配置 `PUBLIC_BASE_URL=https://verify.njust.store` 与 Casdoor 回调地址。
+4. 第三方应用在 Casdoor 注册，拿到 `Client ID` / `Client Secret`。
+5. 用户中心证书通过 JWKS 自动发现，不手工分发 `.pem`。
 
-### 5.3 后端改动
+## 7. 风险
 
-| 文件 | 改动 | 状态 |
+| 风险 | 影响 | 处理 |
 |---|---|---|
-| `internal/identity/provider.go` | `Account` 增加 `AvatarURL`，新增 `HasCustomPassword` 与 `ProfileEditor` 接口 | 已完成 |
-| `internal/identity/casdoor.go` | 实现 `Profile`、`UpdateDisplayName`、`MarkCustomPassword` | 已完成 |
-| `internal/store/audit.go` | 新增 `LoginHistoryByStudent` | 已完成 |
-| `internal/httpapi/account.go` | 新建，放昵称更新与登录记录处理器，含五分钟进程内缓存 | 已完成 |
-| `internal/httpapi/handlers.go` | 档案响应增加账号资料区；设密成功后写入密码标记 | 已完成 |
-| `internal/httpapi/router.go` | 注册 `/api/user/nickname`、`/api/user/login-history` | 已完成 |
-| `internal/httpapi/account_test.go` | 新增 12 个用例覆盖昵称、登录记录、密码标记、降级 | 已完成 |
-
-档案接口读取昵称采用「账号中心为准，本地缓存五分钟」的策略：缓存命中直接返回，未命中调 `GetUser`，失败时降级为不返回昵称与头像，页面显示学号，不阻断其它内容。写操作成功后立即删除对应缓存。
-
-### 5.4 免旧密码设密的实现路径
-
-调用顺序：
-
-1. `SetPassword(owner, name, "", newPassword)`，即 Casdoor 管理接口 `/api/set-password`，旧密码传空字符串。该接口的注释明确说明 `oldPassword` 可留空。
-2. 成功后 `GetUser` 读取用户对象，写入 `Properties["has_custom_password"] = "true"`，再调用 `UpdateUser`。
-3. 第 2 步失败只记录告警，不改变设密结果，也不回滚密码。
-
-不在 `UpdateUser` 中直接覆盖 `Password` 字段的原因：该字段经 `UpdateUser` 写入时是否按明文重新加盐由 Casdoor 版本决定，一旦上游忽略该字段，接口仍返回成功，而 `has_custom_password` 已被置为 `true`，学生以为自己设了密码却被锁在门外。密码写入统一走 `/api/set-password`，是上游为此提供的专用入口。
-
-### 5.5 新增接口契约
-
-**POST /api/user/nickname**
-
-需要已绑定学号的会话。
-
-```json
-{"nickname":"张某"}
-```
-
-校验：去首尾空格后长度 1 到 32 个字符，不允许控制字符。
-
-成功响应 `200`：
-
-```json
-{"ok":true,"data":{"nickname":"张某","synced":true}}
-```
-
-失败：400 `invalid_request`（空值、超长、含控制字符）、401 `unauthorized`、502 `upstream_failed`（账号中心写回失败）。写回失败时本地不保存昵称，页面提示稍后重试。
-
-**GET /api/user/login-history**
-
-需要有效会话，返回当前学号最近 10 条登录与认证事件，按时间倒序。
-
-成功响应 `200`：
-
-```json
-{
-  "ok": true,
-  "data": {
-    "items": [
-      {"event":"oauth_login","method":"账号中心","clientIp":"10.0.0.8","createdAt":"2026-12-10T16:00:00Z"}
-    ]
-  }
-}
-```
-
-`method` 由事件名映射：`campus_login`、`cas_ticket_bound` 为「校园认证」，`oauth_login`、`oauth_login_pending` 为「账号中心」。
-
-**GET /api/user/profile 变更**
-
-`account` 对象新增三个字段：
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `nickname` | string | 账号中心昵称，读取失败为空串 |
-| `avatarUrl` | string | 账号中心头像地址，读取失败为空串 |
-| `hasCustomPassword` | bool | 是否已设置站内密码 |
-
-### 5.6 前端改动
-
-只改 `web/index.html` 一个文件：
-
-1. 删除校园直登卡片及其相关状态与方法，保留后端 `POST /api/auth/campus-login` 供 APP 端与课表端自动化调用。
-2. 顶部增加身份区，含头像、昵称、学号、角色徽标。
-3. 主内容改为分区布局，用标题与间距分组，不再单列平铺。
-4. 认证状态改为三项徽标，已认证与未认证用不同底色与文字。
-5. 昵称改为可编辑输入框，保存按钮带禁用防连点。
-6. 新增密码设置面板，两个输入框加提交按钮，成功后刷新密码状态徽标。
-7. 微信与 QQ 绑定、找回密码改为外链按钮，指向 `{CASDOOR_ENDPOINT}/account`。
-8. 新增最近登录列表，含加载中、空数据、请求失败三种状态。
-9. 统一按钮尺寸、表单边框、错误提示位置。
-
-### 5.7 降级策略
-
-| 情形 | 表现 |
-|---|---|
-| 账号中心不可用，读取昵称与头像失败 | 不显示昵称与头像，显示学号，其余内容正常 |
-| 账号中心不可用，保存昵称 | 返回 502，页面提示稍后重试，不写本地 |
-| 账号中心不可用，设置密码 | 返回 502，页面提示稍后重试 |
-| 登录记录为空 | 显示空状态文案 |
-
-### 5.8 验收
-
-1. `gofmt -l .` 无输出，`go vet ./...` 通过，`go test ./...` 全部通过。
-2. `scripts/integration_test.sh` 覆盖新增接口后仍全通过。
-3. 浏览器核对四个视图：未登录、待认证、已登录、管理员。
-4. 确认直登接口仍可按文档调用，只是页面无入口。
-5. 日志不出现密码、验证码、令牌、客户端密钥，昵称只出现在写回日志。
-6. 核验通过后，用 Casdoor 签发的令牌能解析出 `tag` 与 `properties.student_id`。
-
-## 6. 二期：待定
-
-不预先设计。以下项目在真实接入过程中遇到问题时再评估：
-
-1. Casdoor 令牌校验公钥获取与密钥轮换。
-2. 集中退出登录与全端下线。
-3. 应用白名单，仅在接口被滥用时引入。
-4. 头像上传，需要在有对象存储后评估。
-
-## 7. 前置条件
-
-联调前需要满足：
-
-1. `env/.env` 的 `SESSION_SECRET` 填入不少于 32 字节的随机值。
-2. `env/.env` 的 `SMTP_PASS` 填入真实授权码，或把 `smtp.mock_enabled` 置为 `true`。
-3. `env/.env` 的 `ADMIN_STUDENT_IDS` 填入管理员学号，否则管理面板不可用。
-4. Casdoor 应用的授权回调地址包含 `{PUBLIC_BASE_URL}/api/auth/callback`。
-5. Casdoor 应用已开启自定义令牌内容，并把 `Tag` 与 `Properties` 加入载荷，否则下游应用拿不到学号。
-6. 本服务的 Casdoor 应用凭证具备用户读写权限，否则昵称写回与核验回写会返回 502。
-
-## 8. 风险
-
-| 风险 | 影响 | 应对 |
-|---|---|---|
-| Casdoor 昵称被其它应用修改 | 本服务显示与账号中心不一致 | 以账号中心为准，缓存五分钟，不做本地保存 |
-| Casdoor 不可用 | 昵称缺失、昵称保存失败、密码设置失败 | 页面降级显示学号；接口返回 502 并记录日志 |
-| `UpdateUser` 覆盖并发修改 | 账号中心侧其它字段被旧值覆盖 | 每次写回前先 `GetUser` 取最新对象，只改目标字段 |
-| 密码写入返回成功但实际未生效 | 学生自认已设密却被拒绝登录 | 密码统一走 `/api/set-password`；设密后可用新密码走一次密码模式换令牌自检 |
-| 会话密钥未配置 | 重启后登录态全部失效 | 部署前必须配置 `SESSION_SECRET` |
-| 学号绑定被重复占用 | 一个账号绑多个学号 | 已有 `casdoor_user` 唯一索引兜底，冲突返回 409 |
-| 微信建号账号的名字非学号 | 学生不知道用什么用户名做密码登录 | 学号登录依赖 Casdoor 开启邮箱登录，邮箱为 `学号@njust.edu.cn` |
+| master password 泄漏 | 可冒充任意用户 | 只存服务端环境变量、最小权限、定期轮换、审计 |
+| Casdoor 不可用 | 无法登录/换 token | 已有本地会话按需降级；返回 502 并告警 |
+| 第三方不校验 aud | 令牌跨应用重放 | 接入文档强制 aud/iss/exp/tag 四项断言 |
+| 客户端令牌落盘 | 设备丢失导致凭证泄漏 | 仅内存持有；后续接系统安全存储 |
+| 旧 auth 服务仍在 | 生态出现第二个 IdP | 明确下线计划，第三方只允许 Casdoor |

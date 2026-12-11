@@ -161,8 +161,8 @@ func (s *Service) GetInt(ctx context.Context, key string, fallback int) int {
 	return value
 }
 
-// CASBaseURL 返回统一身份认证服务地址。
-func (s *Service) CASBaseURL(ctx context.Context) string {
+// SchoolAuthBaseURL 返回学校系统服务地址。
+func (s *Service) SchoolAuthBaseURL(ctx context.Context) string {
 	value, err := s.Get(ctx, KeyCASBaseURL)
 	if err != nil {
 		return strings.TrimRight(s.seed[KeyCASBaseURL], "/")
@@ -170,8 +170,8 @@ func (s *Service) CASBaseURL(ctx context.Context) string {
 	return strings.TrimRight(value, "/")
 }
 
-// AllowedCASHosts 返回允许核销票据的 service 主机白名单。
-func (s *Service) AllowedCASHosts(ctx context.Context) []string {
+// AllowedSchoolHosts 返回允许核销票据的 service 主机白名单。
+func (s *Service) AllowedSchoolHosts(ctx context.Context) []string {
 	raw, err := s.Get(ctx, KeyCASAllowedHosts)
 	if err != nil {
 		raw = s.seed[KeyCASAllowedHosts]
@@ -250,7 +250,7 @@ func (s *Service) EmailCodeCooldown(ctx context.Context) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-// TicketRetention 返回 CAS 票据记录的保留时长，用于定期清理。
+// TicketRetention 返回学校票据记录的保留时长，用于定期清理。
 func (s *Service) TicketRetention(ctx context.Context) time.Duration {
 	hours := s.GetInt(ctx, KeyTicketRetentionHours, 72)
 	if hours <= 0 || hours > 720 {
