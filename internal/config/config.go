@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -43,6 +45,23 @@ type SettingsSeed struct {
 	SMTPFrom        string
 }
 
+// SSOClient 是一个允许用一次性 ticket 换取身份的下游服务。
+//
+// Secret 只用于服务端到服务端的 exchange 认证，绝不下发给 App。
+type SSOClient struct {
+	ID          string
+	Secret      string
+	Name        string
+	RedirectURL string
+}
+
+// SSO 是“梨课程登录态 -> 第三方 WebView”的一次性票据配置。
+type SSO struct {
+	Clients      map[string]SSOClient
+	TicketTTL    time.Duration
+	UserIDSecret string
+}
+
 // Config 保存进程启动时读取的一次性配置。
 type Config struct {
 	AppEnv          string
@@ -55,6 +74,7 @@ type Config struct {
 	AdminStudentIDs []string
 	Casdoor         Casdoor
 	Seed            SettingsSeed
+	SSO             SSO
 	EnvFile         string
 }
 
@@ -116,6 +136,11 @@ func Load() (*Config, error) {
 	if len(cfg.SessionSecret) < 32 {
 		return nil, fmt.Errorf("SESSION_SECRET 长度不足，当前 %d 字节，要求不少于 32 字节", len(cfg.SessionSecret))
 	}
+	sso, err := loadSSO(env("SSO_CLIENTS", ""), cfg.SessionSecret, envInt("SSO_TICKET_TTL_SECONDS", 60))
+	if err != nil {
+		return nil, err
+	}
+	cfg.SSO = sso
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -171,6 +196,73 @@ func requireAbsoluteHTTPURL(name, raw string) error {
 		return fmt.Errorf("%s 缺少主机名", name)
 	}
 	return nil
+}
+
+// loadSSO 解析 SSO_CLIENTS。格式：
+//
+//	clientId|clientSecret|显示名|https://service.example/sso?ticket={ticket}
+//
+// 多个客户端用英文逗号分隔；显示名与回跳地址可省略。
+func loadSSO(raw, sessionSecret string, ttlSeconds int) (SSO, error) {
+	out := SSO{
+		Clients:   map[string]SSOClient{},
+		TicketTTL: time.Duration(ttlSeconds) * time.Second,
+	}
+	if out.TicketTTL < 30*time.Second || out.TicketTTL > 5*time.Minute {
+		return SSO{}, fmt.Errorf("SSO_TICKET_TTL_SECONDS 必须在 30 到 300 之间，当前 %d", ttlSeconds)
+	}
+	userIDSecret := env("SSO_USER_ID_SECRET", "")
+	if userIDSecret == "" {
+		sum := sha256.Sum256([]byte("sso-user-id|" + sessionSecret))
+		userIDSecret = hex.EncodeToString(sum[:])
+	}
+	out.UserIDSecret = userIDSecret
+
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		parts := strings.Split(entry, "|")
+		if len(parts) < 2 {
+			return SSO{}, fmt.Errorf("SSO_CLIENTS 条目格式错误（至少需要 clientId|secret）: %q", entry)
+		}
+		id := strings.TrimSpace(parts[0])
+		secret := strings.TrimSpace(parts[1])
+		if id == "" || secret == "" {
+			return SSO{}, fmt.Errorf("SSO_CLIENTS 的 clientId/secret 不能为空: %q", entry)
+		}
+		if len(secret) < 16 {
+			return SSO{}, fmt.Errorf("SSO_CLIENTS 中 %s 的 secret 至少 16 个字符", id)
+		}
+		if _, exists := out.Clients[id]; exists {
+			return SSO{}, fmt.Errorf("SSO_CLIENTS 中 clientId 重复: %s", id)
+		}
+		name := id
+		if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
+			name = strings.TrimSpace(parts[2])
+		}
+		redirect := ""
+		if len(parts) >= 4 {
+			redirect = strings.TrimSpace(parts[3])
+			if redirect != "" {
+				if !strings.Contains(redirect, "{ticket}") {
+					return SSO{}, fmt.Errorf("SSO_CLIENTS 中 %s 的 redirectUrl 必须包含 {ticket} 占位符", id)
+				}
+				check := strings.ReplaceAll(redirect, "{ticket}", "ticket-value")
+				if err := requireAbsoluteHTTPURL("SSO_CLIENTS."+id+".redirectUrl", check); err != nil {
+					return SSO{}, err
+				}
+			}
+		}
+		out.Clients[id] = SSOClient{
+			ID:          id,
+			Secret:      secret,
+			Name:        name,
+			RedirectURL: redirect,
+		}
+	}
+	return out, nil
 }
 
 func env(key, fallback string) string {

@@ -77,6 +77,8 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 	api.GET("/auth/login-url", handlers.loginURL)
 	api.GET("/auth/callback", handlers.oauthCallback)
 	api.POST("/auth/oauth-exchange", handlers.oauthExchange)
+	// 第三方服务端核验一次性 ticket；客户端凭 secret 调用，不接 Bearer。
+	api.POST("/auth/sso/exchange", handlers.ssoExchange)
 
 	user := api.Group("/user", handlers.authRequired())
 	user.GET("/profile", handlers.profile)
@@ -86,6 +88,10 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 	user.GET("/devices", handlers.studentRequired(), handlers.listDevices)
 	user.POST("/devices", handlers.studentRequired(), handlers.upsertDevice)
 	user.DELETE("/devices/:id", handlers.studentRequired(), handlers.deleteDevice)
+
+	sso := api.Group("/auth/sso", handlers.authRequired())
+	sso.POST("/ticket", handlers.studentRequired(), handlers.ssoIssueTicket)
+	sso.GET("/clients", handlers.studentRequired(), handlers.ssoClients)
 
 	verify := api.Group("/verify", handlers.authRequired())
 	verify.POST("/cas/ticket", handlers.verifyCASTicket)

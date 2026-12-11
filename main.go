@@ -177,10 +177,14 @@ func housekeeping(ctx context.Context, log *slog.Logger, dataStore *store.Store,
 			if codeErr != nil {
 				log.Warn("清理验证码失败", "error", codeErr.Error())
 			}
+			ssoTickets, ssoErr := dataStore.PurgeSSOTickets(purgeCtx, time.Now().UTC().Add(-24*time.Hour))
+			if ssoErr != nil {
+				log.Warn("清理 SSO 票据失败", "error", ssoErr.Error())
+			}
 			cancel()
 
-			if err == nil || codeErr == nil {
-				log.Info("清理过期数据", "tickets", removed, "codes", codes)
+			if err == nil || codeErr == nil || ssoErr == nil {
+				log.Info("清理过期数据", "tickets", removed, "codes", codes, "sso_tickets", ssoTickets)
 			}
 		}
 	}

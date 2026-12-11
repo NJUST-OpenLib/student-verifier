@@ -88,6 +88,9 @@ go build -o bin/student-verifier.exe .
 | GET | /api/user/devices | 学生 | 读取当前学生登记的设备列表 |
 | POST | /api/user/devices | 学生 | 登记或更新一台设备 |
 | DELETE | /api/user/devices/:id | 学生 | 删除一台设备记录 |
+| POST | /api/auth/sso/ticket | 学生 | 为指定下游服务签发一次性 WebView 免登 ticket |
+| GET | /api/auth/sso/clients | 学生 | 列出已配置的下游服务（不含 secret） |
+| POST | /api/auth/sso/exchange | 下游服务端 | 用 ticket + client_secret 核验身份；兼容 canteen-review 契约 |
 | POST | /api/verify/cas/ticket | 登录 | 提交票据补认证，绑定学号 |
 | POST | /api/verify/email/send | 登录 | 向本人教育邮箱发送验证码 |
 | POST | /api/verify/email/confirm | 登录 | 校验验证码，绑定学号或标记邮箱已验证 |

@@ -761,6 +761,87 @@ Authorization: Bearer <token>
 
 验证码通过 `SHA256(code|学号|用途)` 存储，校验使用常时间比较，校验成功后立即标记已消费。
 
+## 6.4 SSO 一次性票据（第三方 WebView 免登）
+
+用于“App 已登录梨课程云端账号 → 打开第三方 WebView 时静默登录”。ticket 只返回给 App 一次，服务端只存 SHA-256 哈希；第三方凭 `client_secret` 在服务端核验，禁止把 secret 放进浏览器。
+
+配置（`SSO_CLIENTS`）：
+
+```text
+clientId|clientSecret|显示名|https://service.example/sso?ticket={ticket}
+```
+
+多个客户端用英文逗号分隔；secret 至少 16 字符。`{ticket}` 会被替换为 URL 编码后的票据。`SSO_TICKET_TTL_SECONDS` 默认 60 秒（30–300）。
+
+### 6.4.1 POST /api/auth/sso/ticket
+
+鉴权：Bearer，且已绑定学号（student；pending 返回 403）。
+
+请求：
+
+```json
+{"clientId": "canteen"}
+```
+
+响应 200：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "ticket": "opaque-ticket",
+    "clientId": "canteen",
+    "name": "食堂评价",
+    "expiresAt": "2026-12-11T13:00:00Z",
+    "redirectUrl": "https://canteen.example/?ticket=opaque-ticket#/"
+  }
+}
+```
+
+错误：400 未配置的 client、503 `sso_not_configured`、429 限流。
+
+### 6.4.2 GET /api/auth/sso/clients
+
+鉴权：Bearer + student。返回已配置服务列表，**不含 secret**：
+
+```json
+{"ok":true,"data":{"items":[{"id":"canteen","name":"食堂评价","hasRedirectUrl":true}]}}
+```
+
+### 6.4.3 POST /api/auth/sso/exchange
+
+鉴权：无（服务端到服务端），必须提供 `client_id` + `client_secret`。
+
+请求（兼容 canteen-review 既有契约）：
+
+```json
+{"ticket":"opaque-ticket","client_id":"canteen","client_secret":"..."}
+```
+
+响应 200：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "user_id": "HMAC-SHA256 稳定标识（不是学号明文）",
+    "student_id": "2026000001",
+    "nickname": "",
+    "verified": true,
+    "tag": "verified_student"
+  }
+}
+```
+
+错误：400 缺字段；401 `invalid_client` / `ticket_invalid`（无效、过期、重放）；429 限流；503 未配置。
+
+安全约定：
+
+- ticket 单次使用、绑定学号 + clientId、默认 60 秒过期；重放返回 401。
+- `user_id` 是 HMAC 稳定标识，第三方可把它当主键；`student_id` 仅在受信服务端返回。
+- 票据、secret 不写日志；票据明文不落库。
+- App 打开 WebView 时把 ticket 放 URL，第三方前端应立即换取自己的会话并从地址栏移除 ticket。
+
 ## 7. 管理接口
 
 以下接口要求令牌 `role` 为 `admin`。角色由学号是否出现在 `.env` 的 `ADMIN_STUDENT_IDS` 决定，签发令牌时写入，运行期修改该配置需要重启。

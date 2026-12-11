@@ -281,6 +281,18 @@ func newTestEnv(t *testing.T) *testEnv {
 			Organization: "built-in",
 			Application:  "student-verifier",
 		},
+		SSO: config.SSO{
+			Clients: map[string]config.SSOClient{
+				"canteen": {
+					ID:          "canteen",
+					Secret:      "canteen-secret-at-least-16",
+					Name:        "食堂评价",
+					RedirectURL: "https://canteen.example/?ticket={ticket}#/",
+				},
+			},
+			TicketTTL:    60 * time.Second,
+			UserIDSecret: "test-sso-user-id-secret",
+		},
 	}
 
 	issuer, err := auth.NewIssuer(cfg.SessionSecret, "student-verifier")
