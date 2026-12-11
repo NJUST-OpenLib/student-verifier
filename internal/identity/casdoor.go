@@ -51,6 +51,32 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 	client := p.client.WithContext(ctx)
 
 	if existing, err := client.GetUser(student.StudentID); err == nil && existing != nil && existing.Name != "" {
+		// 老账号也必须回写认证标签与学号属性，避免历史账号或人工修改后状态漂移。
+		if existing.Properties == nil {
+			existing.Properties = map[string]string{}
+		}
+		changed := false
+		if existing.Tag != VerifiedTag {
+			existing.Tag = VerifiedTag
+			changed = true
+		}
+		if !existing.IsVerified {
+			existing.IsVerified = true
+			changed = true
+		}
+		if existing.Properties["student_id"] != student.StudentID {
+			existing.Properties["student_id"] = student.StudentID
+			changed = true
+		}
+		if existing.Properties["verified_by"] != "school_auth" {
+			existing.Properties["verified_by"] = "school_auth"
+			changed = true
+		}
+		if changed {
+			if _, err := client.UpdateUserForColumns(existing, []string{"tag", "isVerified", "properties"}); err != nil {
+				return false, "", fmt.Errorf("更新学校账号认证信息失败: %w", err)
+			}
+		}
 		return false, "", nil
 	}
 
