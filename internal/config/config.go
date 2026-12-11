@@ -34,14 +34,14 @@ type Casdoor struct {
 // SettingsSeed 保存写入 system_settings 表的初始值。
 // 这些值只在对应键不存在时写入数据库，之后由后台接口维护。
 type SettingsSeed struct {
-	CASBaseURL      string
-	CASAllowedHosts []string
-	EmailSuffix     string
-	SMTPHost        string
-	SMTPPort        int
-	SMTPUsername    string
-	SMTPPassword    string
-	SMTPFrom        string
+	SchoolAuthBaseURL  string
+	AllowedSchoolHosts []string
+	EmailSuffix        string
+	SMTPHost           string
+	SMTPPort           int
+	SMTPUsername       string
+	SMTPPassword       string
+	SMTPFrom           string
 }
 
 // Config 保存进程启动时读取的一次性配置。
@@ -91,14 +91,14 @@ func Load() (*Config, error) {
 			MasterPassword: env("CASDOOR_MASTER_PASSWORD", ""),
 		},
 		Seed: SettingsSeed{
-			CASBaseURL:      strings.TrimRight(env("CAS_BASE_URL", "https://ids.njust.edu.cn/authserver"), "/"),
-			CASAllowedHosts: splitList(env("ALLOWED_CAS_HOSTS", "bkjw.njust.edu.cn,ehall2.njust.edu.cn")),
-			EmailSuffix:     strings.ToLower(strings.TrimSpace(env("ALLOWED_EMAIL_SUFFIX", "@njust.edu.cn"))),
-			SMTPHost:        env("SMTP_HOST", ""),
-			SMTPPort:        envInt("SMTP_PORT", 465),
-			SMTPUsername:    env("SMTP_USER", ""),
-			SMTPPassword:    env("SMTP_PASS", ""),
-			SMTPFrom:        env("SMTP_FROM", ""),
+			SchoolAuthBaseURL:  strings.TrimRight(env("CAS_BASE_URL", "https://ids.njust.edu.cn/authserver"), "/"),
+			AllowedSchoolHosts: splitList(env("ALLOWED_CAS_HOSTS", "bkjw.njust.edu.cn,ehall2.njust.edu.cn")),
+			EmailSuffix:        strings.ToLower(strings.TrimSpace(env("ALLOWED_EMAIL_SUFFIX", "@njust.edu.cn"))),
+			SMTPHost:           env("SMTP_HOST", ""),
+			SMTPPort:           envInt("SMTP_PORT", 465),
+			SMTPUsername:       env("SMTP_USER", ""),
+			SMTPPassword:       env("SMTP_PASS", ""),
+			SMTPFrom:           env("SMTP_FROM", ""),
 		},
 		AdminStudentIDs: splitList(env("ADMIN_STUDENT_IDS", "")),
 	}
@@ -152,7 +152,7 @@ func (c *Config) validate() error {
 	if c.AppEnv == EnvProduction && c.Casdoor.MasterPassword == "" {
 		return errors.New("生产环境必须配置 CASDOOR_MASTER_PASSWORD，用于为已有账号签发用户中心令牌")
 	}
-	if err := requireAbsoluteHTTPURL("CAS_BASE_URL", c.Seed.CASBaseURL); err != nil {
+	if err := requireAbsoluteHTTPURL("CAS_BASE_URL", c.Seed.SchoolAuthBaseURL); err != nil {
 		return err
 	}
 	if !strings.HasPrefix(c.Seed.EmailSuffix, "@") {

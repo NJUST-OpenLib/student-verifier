@@ -13,7 +13,7 @@ func TestBindStudentIdentityCreatesProfile(t *testing.T) {
 	profile, created, err := dataStore.BindStudentIdentity(ctx, BindingInput{
 		StudentID:     "2026000001",
 		CasdoorUser:   "wechat_abc",
-		CASAccount:    "2026000001",
+		SchoolAccount: "2026000001",
 		Email:         "2026000001@njust.edu.cn",
 		EmailVerified: true,
 	})
@@ -164,7 +164,7 @@ func TestUpsertProfileKeepsExistingCasdoorUser(t *testing.T) {
 	if _, _, err := dataStore.BindStudentIdentity(ctx, BindingInput{
 		StudentID:     "2026000001",
 		CasdoorUser:   "wechat_abc",
-		CASAccount:    "2026000001",
+		SchoolAccount: "2026000001",
 		Email:         "2026000001@njust.edu.cn",
 		EmailVerified: true,
 	}); err != nil {

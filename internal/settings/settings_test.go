@@ -15,14 +15,14 @@ import (
 
 func testSeed() config.SettingsSeed {
 	return config.SettingsSeed{
-		CASBaseURL:      "https://ids.njust.edu.cn/authserver",
-		CASAllowedHosts: []string{"bkjw.njust.edu.cn", "ehall2.njust.edu.cn"},
-		EmailSuffix:     "@njust.edu.cn",
-		SMTPHost:        "smtp.exmail.qq.com",
-		SMTPPort:        465,
-		SMTPUsername:    "noreply@njust.store",
-		SMTPPassword:    "initial-secret",
-		SMTPFrom:        "南理工校园账号中心 <noreply@njust.store>",
+		SchoolAuthBaseURL:  "https://ids.njust.edu.cn/authserver",
+		AllowedSchoolHosts: []string{"bkjw.njust.edu.cn", "ehall2.njust.edu.cn"},
+		EmailSuffix:        "@njust.edu.cn",
+		SMTPHost:           "smtp.exmail.qq.com",
+		SMTPPort:           465,
+		SMTPUsername:       "noreply@njust.store",
+		SMTPPassword:       "initial-secret",
+		SMTPFrom:           "南理工校园账号中心 <noreply@njust.store>",
 	}
 }
 
@@ -84,7 +84,7 @@ func TestHotUpdateTakesEffectImmediately(t *testing.T) {
 		t.Fatalf("热更新未生效: %s", got)
 	}
 
-	if err := service.Set(ctx, KeyCASAllowedHosts, "bkjw.njust.edu.cn, ehall2.njust.edu.cn , ehall.njust.edu.cn"); err != nil {
+	if err := service.Set(ctx, KeyAllowedSchoolHosts, "bkjw.njust.edu.cn, ehall2.njust.edu.cn , ehall.njust.edu.cn"); err != nil {
 		t.Fatalf("更新白名单失败: %v", err)
 	}
 	hosts := service.AllowedSchoolHosts(ctx)
@@ -106,8 +106,8 @@ func TestValidationRejectsBadValues(t *testing.T) {
 
 	cases := map[string]string{
 		KeyEmailSuffix:         "njust.edu.cn",
-		KeyCASBaseURL:          "ids.njust.edu.cn",
-		KeyCASAllowedHosts:     "https://bkjw.njust.edu.cn",
+		KeySchoolAuthBaseURL:   "ids.njust.edu.cn",
+		KeyAllowedSchoolHosts:  "https://bkjw.njust.edu.cn",
 		KeySMTPPort:            "70000",
 		KeySMTPMockEnabled:     "yes",
 		KeySessionTTLHours:     "0",

@@ -307,7 +307,7 @@ func (h *Handlers) profile(c *gin.Context) {
 		"casdoorUser": record.CasdoorUser,
 		"account":     h.accountView(c, account),
 		"bindings": map[string]bool{
-			"schoolBound": record.CASAccount != "",
+			"schoolBound": record.SchoolAccount != "",
 			"emailBound":  record.EmailVerified,
 		},
 	})

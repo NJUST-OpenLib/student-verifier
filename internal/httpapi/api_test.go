@@ -271,14 +271,14 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 
 	settingsService, err := settings.New(ctx, handle, config.SettingsSeed{
-		CASBaseURL:      casServer.URL,
-		CASAllowedHosts: []string{"bkjw.njust.edu.cn"},
-		EmailSuffix:     "@njust.edu.cn",
-		SMTPHost:        "smtp.example.com",
-		SMTPPort:        465,
-		SMTPUsername:    "noreply@njust.store",
-		SMTPPassword:    "smtp-secret",
-		SMTPFrom:        "南理工校园账号中心 <noreply@njust.store>",
+		SchoolAuthBaseURL:  casServer.URL,
+		AllowedSchoolHosts: []string{"bkjw.njust.edu.cn"},
+		EmailSuffix:        "@njust.edu.cn",
+		SMTPHost:           "smtp.example.com",
+		SMTPPort:           465,
+		SMTPUsername:       "noreply@njust.store",
+		SMTPPassword:       "smtp-secret",
+		SMTPFrom:           "南理工校园账号中心 <noreply@njust.store>",
 	}, nil)
 	if err != nil {
 		t.Fatalf("初始化配置失败: %v", err)

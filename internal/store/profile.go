@@ -12,7 +12,7 @@ import (
 // Profile 是学生在本地库中的档案。
 type Profile struct {
 	StudentID     string
-	CASAccount    string
+	SchoolAccount string
 	Email         string
 	CasdoorUser   string
 	EmailVerified bool
@@ -102,7 +102,7 @@ func (s *Store) GetProfile(ctx context.Context, studentID string) (*Profile, err
 		`SELECT student_id, cas_account, email, casdoor_user, email_verified, first_login_at, last_login_at, login_count
 		 FROM student_profiles WHERE student_id = ?`, studentID,
 	).Scan(
-		&profile.StudentID, &profile.CASAccount, &profile.Email, &profile.CasdoorUser,
+		&profile.StudentID, &profile.SchoolAccount, &profile.Email, &profile.CasdoorUser,
 		&verified, &profile.FirstLoginAt, &profile.LastLoginAt, &profile.LoginCount,
 	)
 	if err != nil {
@@ -119,7 +119,7 @@ func (s *Store) GetProfile(ctx context.Context, studentID string) (*Profile, err
 type BindingInput struct {
 	StudentID     string
 	CasdoorUser   string
-	CASAccount    string
+	SchoolAccount string
 	Email         string
 	EmailVerified bool
 }
@@ -189,7 +189,7 @@ func (s *Store) BindStudentIdentity(ctx context.Context, in BindingInput) (*Prof
 			`INSERT INTO student_profiles
 				(student_id, cas_account, email, casdoor_user, email_verified, first_login_at, last_login_at, login_count)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-			studentID, in.CASAccount, in.Email, casdoorUser, verified, now, now,
+			studentID, in.SchoolAccount, in.Email, casdoorUser, verified, now, now,
 		)
 	} else {
 		_, err = tx.ExecContext(ctx,
@@ -199,7 +199,7 @@ func (s *Store) BindStudentIdentity(ctx context.Context, in BindingInput) (*Prof
 			     email = CASE WHEN ? = '' THEN email ELSE ? END,
 			     email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END
 			 WHERE student_id = ?`,
-			casdoorUser, now, in.CASAccount, in.CASAccount, in.Email, in.Email, verified, studentID,
+			casdoorUser, now, in.SchoolAccount, in.SchoolAccount, in.Email, in.Email, verified, studentID,
 		)
 	}
 	if err != nil {

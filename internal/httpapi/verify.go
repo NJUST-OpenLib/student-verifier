@@ -114,10 +114,10 @@ func (h *Handlers) verifySchoolTicket(c *gin.Context) {
 	}
 
 	profile, created, err := h.store.BindStudentIdentity(ctx, store.BindingInput{
-		StudentID:   studentID,
-		CasdoorUser: casdoorUser,
-		CASAccount:  result.StudentID,
-		Email:       email,
+		StudentID:     studentID,
+		CasdoorUser:   casdoorUser,
+		SchoolAccount: result.StudentID,
+		Email:         email,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrCasdoorUserBound) {

@@ -155,7 +155,7 @@ func (h *Handlers) oauthExchange(c *gin.Context) {
 
 	switch {
 	case err == nil:
-		if _, _, touchErr := h.store.UpsertProfile(ctx, profile.StudentID, profile.CASAccount, profile.Email, casdoorUser); touchErr != nil {
+		if _, _, touchErr := h.store.UpsertProfile(ctx, profile.StudentID, profile.SchoolAccount, profile.Email, casdoorUser); touchErr != nil {
 			h.log.Warn("更新登录时间失败",
 				"student_id", profile.StudentID,
 				"error", touchErr.Error(),

@@ -20,8 +20,8 @@ import (
 
 // 配置键常量。所有运行期可调参数以键值形式存放在 system_settings 表。
 const (
-	KeyCASBaseURL            = "cas.base_url"
-	KeyCASAllowedHosts       = "cas.allowed_hosts"
+	KeySchoolAuthBaseURL     = "cas.base_url"
+	KeyAllowedSchoolHosts    = "cas.allowed_hosts"
 	KeyEmailSuffix           = "email.allowed_suffix"
 	KeySMTPHost              = "smtp.host"
 	KeySMTPPort              = "smtp.port"
@@ -86,8 +86,8 @@ func New(ctx context.Context, handle *sql.DB, seedConfig config.SettingsSeed, lo
 
 func buildSeed(cfg config.SettingsSeed) map[string]string {
 	return map[string]string{
-		KeyCASBaseURL:            strings.TrimRight(cfg.CASBaseURL, "/"),
-		KeyCASAllowedHosts:       strings.Join(cfg.CASAllowedHosts, ","),
+		KeySchoolAuthBaseURL:     strings.TrimRight(cfg.SchoolAuthBaseURL, "/"),
+		KeyAllowedSchoolHosts:    strings.Join(cfg.AllowedSchoolHosts, ","),
 		KeyEmailSuffix:           cfg.EmailSuffix,
 		KeySMTPHost:              cfg.SMTPHost,
 		KeySMTPPort:              strconv.Itoa(cfg.SMTPPort),
@@ -163,18 +163,18 @@ func (s *Service) GetInt(ctx context.Context, key string, fallback int) int {
 
 // SchoolAuthBaseURL 返回学校系统服务地址。
 func (s *Service) SchoolAuthBaseURL(ctx context.Context) string {
-	value, err := s.Get(ctx, KeyCASBaseURL)
+	value, err := s.Get(ctx, KeySchoolAuthBaseURL)
 	if err != nil {
-		return strings.TrimRight(s.seed[KeyCASBaseURL], "/")
+		return strings.TrimRight(s.seed[KeySchoolAuthBaseURL], "/")
 	}
 	return strings.TrimRight(value, "/")
 }
 
 // AllowedSchoolHosts 返回允许核销票据的 service 主机白名单。
 func (s *Service) AllowedSchoolHosts(ctx context.Context) []string {
-	raw, err := s.Get(ctx, KeyCASAllowedHosts)
+	raw, err := s.Get(ctx, KeyAllowedSchoolHosts)
 	if err != nil {
-		raw = s.seed[KeyCASAllowedHosts]
+		raw = s.seed[KeyAllowedSchoolHosts]
 	}
 	parts := strings.Split(raw, ",")
 	hosts := make([]string, 0, len(parts))
@@ -375,14 +375,14 @@ func validateValue(key, raw string) (string, error) {
 	}
 
 	switch key {
-	case KeyCASBaseURL:
+	case KeySchoolAuthBaseURL:
 		parsed, err := url.Parse(value)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return "", errors.New("cas.base_url 必须是合法的 http 或 https 地址")
 		}
 		return strings.TrimRight(value, "/"), nil
 
-	case KeyCASAllowedHosts:
+	case KeyAllowedSchoolHosts:
 		hosts, err := parseHostList(value)
 		if err != nil {
 			return "", err
