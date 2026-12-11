@@ -34,15 +34,18 @@ https://auth2.njust.store/.well-known/openid-configuration
 4. `tag == "verified_student"`
 5. `properties.student_id` 非空且为合法学号
 
-### 模式 B：在线 userinfo
+### 模式 B：在线 userinfo（不能用于核验）
 
 ```http
 GET https://auth2.njust.store/api/userinfo
 Authorization: Bearer <access_token>
 ```
 
-由用户中心实时校验令牌并返回档案、`tag`、`properties.student_id`。
-适合低并发应用；不要解析未验签的 JWT。
+实测返回字段只有 `aud`、`email`、`iss`、`name`、`preferred_username`、`sub`，属标准 OIDC 基础字段。
+它不返回 `tag`，也不返回 `properties`，因此**不能**用该接口判断学生身份是否已核验。
+
+需要 `tag` 与 `properties.student_id` 时只能用模式 A：先 JWKS 本地验签，再解析 `access_token` 或 `id_token` 的 JWT 载荷。
+`userinfo` 仅适合取基础展示字段，不要因为该接口返回 200 就跳过验签，也不要解析未验签的 JWT。
 
 ## 3. 接入时序
 

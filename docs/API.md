@@ -1061,3 +1061,43 @@ PORT=18099 bash scripts/integration_test.sh
 5. 写入账号中心密码的用例按只读约定跳过。
 
 失败时脚本以非零状态退出，并列出失败项与响应片段。
+
+## 11. 官方令牌与核验结果读取
+
+本服务不签发、不代取账号中心的官方令牌。第三方应用与梨课程客户端直接向账号中心换取
+`access_token` 与 `id_token`，核验结果从令牌载荷读取，不从本服务接口读取。
+
+### 11.1 换取方式
+
+`authorization_code` 加 PKCE(S256)，向 `POST {CASDOOR_ENDPOINT}/api/login/oauth/access_token`
+提交 `grant_type`、`client_id`、`client_secret`、`code`、`redirect_uri`、`code_verifier`。
+
+### 11.2 核验结果所在位置
+
+`tag` 与 `properties` 位于 `access_token` 的 JWT 载荷中，实测载荷片段：
+
+```json
+{
+  "aud": ["407ce655435bcc16e61f"],
+  "iss": "https://auth2.njust.store",
+  "name": "user_qs38p7",
+  "tag": "verified_student",
+  "properties": {
+    "student_id": "922110800724",
+    "verified_by": "school_auth"
+  }
+}
+```
+
+### 11.3 userinfo 的能力边界
+
+`GET {CASDOOR_ENDPOINT}/api/userinfo` 只返回标准 OIDC 基础字段，实测为
+`aud`、`email`、`iss`、`name`、`preferred_username`、`sub`。
+该接口不返回 `tag`，也不返回 `properties`，不能用于判断学生身份是否已核验。
+
+### 11.4 正确读取顺序
+
+1. 从 `{CASDOOR_ENDPOINT}/.well-known/jwks` 拉取公钥，按 `kid` 选键。
+2. 校验签名，再断言 `iss` 与 `aud`（必须包含自己的 `Client ID`），检查 `exp` 未过期。
+3. 解析 `access_token` 或 `id_token` 载荷，断言 `tag == "verified_student"` 且 `properties.student_id` 非空。
+4. 任一步失败即拒绝登录，不要退化成只看 `/api/userinfo` 是否返回 200。

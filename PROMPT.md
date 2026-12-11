@@ -189,7 +189,8 @@ ADMIN_STUDENT_IDS=922110800724
 3. **真实环境联调**
    * 用真实学校票据调用 `POST /api/auth/campus-login`，确认返回 `token` 且 `student.studentId` 正确、`isNewUser` 符合预期，响应中**不含** `access_token` / `refresh_token`。
    * 用该 `token` 访问 `/api/user/profile` 与 `/api/user/login-history` 正常，访问 `/api/admin/*` 返回 403。
-   * 官方令牌验收由**梨课程客户端**完成：客户端 PKCE 流程拿到的 `access_token` 调用 `https://auth2.njust.store/api/userinfo` 须返回 `tag=verified_student` 与 `properties.student_id`。本服务不参与该步骤。
+   * 官方令牌验收由**梨课程客户端**完成：客户端 PKCE 流程拿到 `access_token` 与 `id_token` 后，须通过 `https://auth2.njust.store/.well-known/jwks` 拉取公钥在本地验签，再解析 JWT 载荷并断言 `tag == "verified_student"` 与 `properties.student_id` 非空。
+   * `https://auth2.njust.store/api/userinfo` 只返回标准 OIDC 基础字段（`aud`、`email`、`iss`、`name`、`preferred_username`、`sub`），**不含** `tag` 与 `properties`，不得作为核验依据。本服务不参与该步骤。
 4. **提交与交付**
    * 按 `refactor:`、`feat:`、`test:`、`docs:` 拆分提交。
    * 输出构建命令 `go build -ldflags="-s -w" -o student-verifier .`、`systemd` 单元模板与 Caddy 反向代理示例。

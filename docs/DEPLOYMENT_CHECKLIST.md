@@ -29,8 +29,8 @@
 - [ ] 客户端自行实现 OAuth2 Authorization Code + PKCE(S256)，用 `refresh_token` 静默续期
 - [ ] 客户端只把官方令牌放内存；退出/切号清理
 - [ ] 不再调用 `/api/auth/sso/*`，不存在 `SSO_CLIENTS`
-- [ ] 真实账号验证：PKCE 换到的官方令牌调用 `/api/userinfo` 返回
-      `tag=verified_student` 与 `properties.student_id`
+- [ ] 真实账号验证：PKCE 换到的官方令牌经 JWKS 本地验签后，JWT 载荷含 `tag=verified_student`
+      与 `properties.student_id`；`/api/userinfo` 只返回 OIDC 基础字段，不含这两项
 - [ ] 老用户二次登录复用同一账号中心账号，不产生第二个账号
 
 ## 4. 第三方校园应用
@@ -51,12 +51,25 @@ go test ./...
 ```
 
 ```bash
-# 用官方 access_token 验证身份
+# 在线接口只作连通性与基础字段检查，它不含 tag 与 properties
 curl -s https://auth2.njust.store/api/userinfo \
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
-期望响应包含：
+期望响应只含 OIDC 基础字段：
+
+```json
+{
+  "aud": ["app_xxxx"],
+  "email": "user@example.com",
+  "iss": "https://auth2.njust.store",
+  "name": "user_qs38p7",
+  "preferred_username": "user_qs38p7",
+  "sub": "..."
+}
+```
+
+核验结果必须从令牌载荷读取，验签后断言：
 
 ```json
 {

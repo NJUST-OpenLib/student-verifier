@@ -25,7 +25,7 @@
 原则：
 
 1. 第三方应用只配置用户中心的 `Issuer`、`Client ID`、`Client Secret`。
-2. 第三方应用只解析用户中心签发的 JWT，或调用 `/api/userinfo`。
+2. 第三方应用只解析用户中心签发并经验签的 JWT 载荷；`/api/userinfo` 只含 OIDC 基础字段，不含 `tag` 与 `properties`。
 3. 学籍认证服务不提供任何供第三方运行时调用的身份接口。
 4. 不新增 `SSO_CLIENTS`、自建 ticket、`sso/ticket`、`sso/exchange` 等第二套认证。
 5. 不修改 Casdoor 源码与表结构，只通过 OpenAPI 读写。
@@ -104,8 +104,9 @@
 1. `gofmt -l .`、`go vet ./...`、`go test ./...` 通过。
 2. 新用户 `campus-login` 返回本地 `token` 与 `student.studentId`，响应中不含 `access_token` / `refresh_token`。
 3. 老用户重复登录复用同一 `casdoor_user`，不产生第二个账号，响应同样只含 `token`。
-4. 梨课程客户端按 `THIRD_PARTY_INTEGRATION.md` 走 PKCE 拿到官方 `access_token`，用其调用 Casdoor
-   `/api/userinfo` 能读到 `tag=verified_student` 与 `properties.student_id`（该步骤由客户端完成，本服务不参与）。
+4. 梨课程客户端按 `THIRD_PARTY_INTEGRATION.md` 走 PKCE 拿到官方令牌，经 JWKS 本地验签后解析
+   JWT 载荷，能读到 `tag=verified_student` 与 `properties.student_id`；`/api/userinfo` 只返回 OIDC
+   基础字段，不作为核验依据（该步骤由客户端完成，本服务不参与）。
 5. 任意第三方应用按 `THIRD_PARTY_INTEGRATION.md` 接入，不调用本服务。
 6. 浏览器登录页只出现用户中心登录入口，不再有手动粘贴 ST 卡片。
 7. 设置独立密码、修改昵称、查看登录记录、设备列表均可用。
