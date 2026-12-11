@@ -117,11 +117,15 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	// 设备字段是可选登记信息，先做格式校验，避免非法数据进入设备表。
+	// 设备字段是可选登记信息：格式不合法时跳过登记，但绝不能因此挡住登录。
+	// 单独的设备接口仍严格校验并返回 400。
 	device, err := req.optionalDevice()
 	if err != nil {
-		respondError(c, http.StatusBadRequest, codeInvalidRequest, err.Error())
-		return
+		h.log.Warn("忽略非法的可选设备字段",
+			"error", err.Error(),
+			"request_id", c.GetString(contextRequestID),
+		)
+		device = deviceRegistration{}
 	}
 
 	ticket, service, err := req.resolve()

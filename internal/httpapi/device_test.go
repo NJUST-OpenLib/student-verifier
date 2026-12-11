@@ -300,23 +300,21 @@ func TestCampusLoginWithoutDeviceFields(t *testing.T) {
 	}
 }
 
-func TestCampusLoginRejectsInvalidDeviceID(t *testing.T) {
+func TestCampusLoginIgnoresInvalidDeviceID(t *testing.T) {
 	env := newTestEnv(t)
 
+	// 设备字段是可选项：非法值只跳过登记，不能挡住登录。
 	status, response := call(t, env.router, http.MethodPost, "/api/auth/campus-login", map[string]string{
 		"ticket":   "ST-good",
 		"service":  "https://bkjw.njust.edu.cn/index",
 		"deviceId": "short",
 	}, "")
-	if status != http.StatusBadRequest {
-		t.Fatalf("非法 deviceId 应返回 400，实际 %d", status)
+	if status != http.StatusOK {
+		t.Fatalf("非法可选 deviceId 不应阻塞登录，实际 %d: %+v", status, response.Error)
 	}
-	if response.Error == nil || response.Error.Code != codeInvalidRequest {
-		t.Fatalf("错误码错误: %+v", response.Error)
+	if response.Error != nil {
+		t.Fatalf("不应返回错误: %+v", response.Error)
 	}
-
-	// 校验失败发生在票据核销之前，同一票据仍可正常登录。
-	login(t, env.router, "ST-good")
 }
 
 func TestCampusLoginToleratesDeviceRegistrationFailure(t *testing.T) {

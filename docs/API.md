@@ -212,7 +212,7 @@ Authorization: Bearer <token>
 
 `service` 的主机名必须出现在运行期配置 `cas.allowed_hosts` 中，否则返回 400，用于防止开放重定向。
 
-`deviceId`、`deviceName`、`platform`、`appVersion` 是可选设备登记字段，只由移动端或其他客户端在持有设备标识时上报。未提供 `deviceId` 时本次登录不登记设备；提供时登录成功后按 `(学号, deviceId)` 新增或更新一条设备记录，同时刷新 `lastSeenAt`。设备登记仅用于账号中心展示与问题排查，**不是认证因子，也不承担会话吊销职责**；登记写入失败只记录告警日志，不影响登录结果。`deviceId` 格式非法时返回 400。
+`deviceId`、`deviceName`、`platform`、`appVersion` 是可选设备登记字段，只由移动端或其他客户端在持有设备标识时上报。未提供 `deviceId` 时本次登录不登记设备；提供时登录成功后按 `(学号, deviceId)` 新增或更新一条设备记录，同时刷新 `lastSeenAt`。设备登记仅用于账号中心展示与问题排查，**不是认证因子，也不承担会话吊销职责**；`deviceId` 格式非法或登记写入失败时只记录告警并跳过登记，**不影响本次登录**。需要严格校验设备字段时使用独立的 `POST /api/user/devices`。
 
 成功响应 `200`：
 
@@ -244,7 +244,7 @@ Authorization: Bearer <token>
 
 | 状态码 | `code` | 触发条件 |
 |---|---|---|
-| 400 | `invalid_request` | 请求体格式错误、缺少 ticket 或 service、service 非白名单、ticket 与回跳地址冲突、学号格式不正确、deviceId 格式不正确 |
+| 400 | `invalid_request` | 请求体格式错误、缺少 ticket 或 service、service 非白名单、ticket 与回跳地址冲突、学号格式不正确 |
 | 401 | `unauthorized` | 校园票据无效或已使用 |
 | 409 | `conflict` | 该票据已被使用 |
 | 429 | `rate_limited` | 同一 IP 每分钟超过 30 次 |
