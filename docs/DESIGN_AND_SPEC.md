@@ -46,8 +46,7 @@
    │                            ├─4. 写入 campus_tickets（主键冲突即重放）             │                │
    │                            ├─5. AddUser（不存在时）───────────►│                 │                │
    │                            ├─6. 签发 HS256 会话令牌            │                 │                │
-   │                            ├─6a. 仅首次建号：Password Grant ──►│（可选，失败不阻断）               │
-   │◄─7. session_token 与可选 casdoor_access_token ────────────────┤                 │                │
+   │◄─7. session_token（本地会话，不含官方令牌）─────────────────────┤                 │                │
    │                            │                                │                     │                │
    ├─8. GET /api/auth/login-url ─►├─9. 302 至 Casdoor 授权页 ─────►│                     │                │
    │                            │◄─10. 回调 code 与 state ────────┤                     │                │
@@ -71,7 +70,7 @@
 1. **声明字段**：`sid`（学号）、`role`（`student`、`admin`、`pending`）、`cau`（账号中心账号名，待补认证会话必填）、`jti`、`iss`、`iat`、`nbf`、`exp`。
 2. **有效期**：取自 `system_settings` 的 `auth.session_ttl_hours`，默认 12 小时。校验时允许 30 秒时钟偏移。
 3. **待补认证会话**：`role` 为 `pending`，`sid` 为空，只允许访问 `GET /api/user/profile` 与 `/api/verify/*`。其余需登录的接口返回 403 与错误码 `verification_required`。
-4. **可选身份中心令牌**：仅在首次静默建号时，服务端持有刚生成的随机初始密码，可顺带调用 Casdoor OAuth2 Password Grant 换取访问令牌作为附加字段返回。换取失败只记录告警日志，不改变 HTTP 状态。
+4. **不代取官方令牌**：官方 `access_token` / `refresh_token` 一律由梨课程客户端通过 OAuth2 Authorization Code + PKCE(S256) 自行获取与刷新。服务端不持有组织级万能密码，也不模拟用户密码换票，因此不存在「换票失败是否阻断登录」的分支。
 5. **令牌不落库**：会话无状态，吊销依赖有效期；轮换 `SESSION_SECRET` 会使存量令牌立即失效。随机初始密码只在单次请求内存中存在，不写入日志、数据库与审计表。
 
 ### 1.4 账号绑定模型
@@ -359,14 +358,12 @@ PRAGMA foreign_keys = ON;
     "expiresAt": "2025-12-10T22:00:00Z",
     "isNewUser": true,
     "student": {"studentId": "2026000001", "email": "2026000001@njust.edu.cn", "emailVerified": false, "role": "student"},
-    "accountCenterUrl": "https://auth2.njust.store/account",
-    "access_token": "梨课程用户中心官方 access_token",
-    "refresh_token": "梨课程用户中心官方 refresh_token",
-    "token_type": "Bearer",
-    "expires_in": 7199
+    "accountCenterUrl": "https://auth2.njust.store/account"
   }
 }
 ```
+
+响应不含官方令牌。梨课程用户中心的 `access_token` / `refresh_token` 由客户端通过 OAuth2 Authorization Code + PKCE(S256) 自行获取与刷新，服务端不代取。
 
 失败场景：service 不在白名单返回 400；票据无效或已使用返回 401；票据重放返回 409；账号中心不可用返回 502。
 
@@ -593,9 +590,9 @@ PRAGMA foreign_keys = ON;
 
 ### 6.1 Casdoor 集成
 
-1. **静默建号**：`EnsureStudent` 先调用 `GetUser` 判断账号是否存在。不存在时生成 24 字节随机密码（以十六进制表示），调用 `AddUser` 写入 `Owner`、`Name`（学号）、`DisplayName`、`Email`、`EmailVerified`、`IsVerified`、`Tag`、`Password`，并在 `Properties` 写入 `student_id` 与 `verified_by`。返回「是否新建」与本次随机密码。
+1. **静默建号与账号归并**：`EnsureStudent` 先按学号查本地 `student_profiles`，若 `casdoor_user` 非空则直接复用该账号（例如 `922110800724` 已绑 `user_qs38p7`），只做属性回写，严禁按学号另建；本地无绑定时再调用 `GetUser` 判断账号是否存在。确实不存在时才生成 24 字节随机密码（十六进制表示），调用 `AddUser` 写入 `Owner`、`Name`（学号）、`DisplayName`、`Email`、`EmailVerified`、`IsVerified`、`Tag`、`Password`，并在 `Properties` 写入 `student_id` 与 `verified_by`。返回「是否新建」与本次随机密码。
 2. **免旧密码设密**：`SetPassword` 调用 SDK 的 `SetPassword(org, name, "", newPassword)`，空旧密码由应用级凭证授权。
-3. **可选换票**：`PasswordGrant` 调用 `GetOAuthTokenByPassword`，由调用方在首次建号时触发，失败只记日志。
+3. **不代取官方令牌**：官方 `access_token` / `refresh_token` 由梨课程客户端走 OAuth2 Authorization Code + PKCE 自行获取，本服务不实现 Password Grant、ImpersonateUser 或任何服务端代签路径。
 4. **OAuth 换取身份**：`ExchangeCode` 先调用 `GetOAuthToken(code, "")` 取得访问令牌，再用 `ParseJwtToken` 以 `CASDOOR_CERTIFICATE` 在本地验签并解析，从令牌中取得账号名。不调用任何以“当前登录用户”为前提的管理接口，因此不受 Casdoor 逐请求授权策略影响。取得账号名后再调用一次 `GetUser` 补全头像与属性，该步骤失败只告警并回退到令牌内的字段，不阻断登录。`CASDOOR_CERTIFICATE` 为必填项，启动时校验其可解析。
 5. **属性回写**：`MarkVerified` 先 `GetUser` 取回完整账号，仅增量修改 `Tag = verified_student`、`IsVerified = true`、`Properties["student_id"]`、`Properties["verified_by"]`，再 `UpdateUser` 回写。不构造不完整对象，避免清空未触及的字段。
 
@@ -740,7 +737,7 @@ GOPROXY=https://goproxy.cn,direct go mod tidy
 1. `GET /healthz` 返回 `status` 为 `ok`，日志中不出现密钥、密码与验证码。
 2. `POST /api/auth/campus-login` 使用真实票据返回 `token`，重复提交同一票据返回 409。
 3. 使用非白名单 `service` 调用直登接口返回 400，日志记录一条拒绝记录。
-4. 登录成功后响应包含用户中心官方 `access_token` / `refresh_token`；换取失败返回 502，不返回本地 `token`。
+4. 登录成功后响应只含本地 `token`，不含官方 `access_token` / `refresh_token`；官方令牌由客户端 PKCE 流程自行获取，本服务不参与。
 5. `GET /api/auth/login-url` 返回的 `authorizeUrl` 中 `redirect_uri` 与 `PUBLIC_BASE_URL` 一致。
 6. 未绑定学号的账号中心账号登录后 `GET /api/user/profile` 返回 `pending` 为 `true`。
 7. 待补认证会话调用 `POST /api/user/set-password` 返回 403 与 `verification_required`。

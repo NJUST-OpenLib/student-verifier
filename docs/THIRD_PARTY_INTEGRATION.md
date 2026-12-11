@@ -86,7 +86,7 @@ Casdoor 应用开启 JWT-Custom，把 `Tag` 与 `Properties` 加入令牌载荷�
   "tag": "verified_student",
   "properties": {
     "student_id": "2026000001",
-    "verified_by": "student_verifier",
+    "verified_by": "school_auth",
     "has_custom_password": "true"
   }
 }

@@ -34,19 +34,19 @@
 
 ### A. 客户端全自动静默登录与建号
 
-1. 客户端原生登录学校系统，拿到目标服务的 30 秒一次性 ST；学校密码只在内存瞬时使用。
+1. 客户端原生登录学校系统，拿到目标服务的一次性 ST；学校密码只在内存瞬时使用。
 2. 客户端调用 `POST /api/auth/campus-login` 提交 ST。
 3. 学籍认证服务核销 ST，调用 Casdoor 管理 API：
+   - **账号归并铁律**：建号前先查本地 `student_profiles` 是否已存在该 `student_id` 的
+     `casdoor_user`（例如 `922110800724` 已绑 `user_qs38p7`），存在则直接复用该账号，
+     严禁按学号另建第二个账号；
    - 新账号：`Name = 学号`、`Email = 学号@njust.edu.cn`、`Tag = verified_student`、
-     `Properties.student_id = 学号`；
-   - 已有账号：更新认证标签与属性。
-4. 服务端替用户向 Casdoor 换取官方 `access_token` / `refresh_token`：
-   - 新用户：初始随机密码 password grant；
-   - 老用户：组织 master password impersonation（`CASDOOR_MASTER_PASSWORD`，仅服务端）。
-5. `campus-login` 同时返回：
-   - 本服务本地会话 `token`（仅用于 `/api/user/*` 管理接口）；
-   - Casdoor 官方 `access_token`、`refresh_token`、`token_type`、`expires_in`。
-6. 客户端持有官方登录态；换取失败返回 502，不签发不完整登录态。
+     `Properties.student_id = 学号`、`Properties.verified_by = school_auth`；
+   - 已有账号：更新认证标签与属性，不新建。
+4. `campus-login` 只返回本服务本地会话 `token`（用于 `/api/user/*` 管理接口）与绑定状态，
+   响应中**不含** `access_token` / `refresh_token`。
+5. 官方 `access_token` / `refresh_token` 由梨课程客户端通过标准 OAuth2 Authorization Code + PKCE(S256)
+   自行获取并用 `refresh_token` 静默刷新；服务端不参与、不代签。该路径兼容微信/QQ 无密码账号与 MFA 账号。
 
 ### B. 客户端内打开第三方应用
 
@@ -70,7 +70,8 @@
 | 项 | 状态 |
 |---|---|
 | `campus-login` 核销 ST、建号/回写、签发本地会话 | 已完成 |
-| `campus-login` 返回 Casdoor 官方 `access_token` / `refresh_token` | 已完成（需配置 master password） |
+| `campus-login` 账号归并（复用既有 `casdoor_user`，不新建重复账号） | 待补齐 |
+| `campus-login` 返回官方令牌 | 已移除，改由客户端 PKCE 自行获取 |
 | 免旧密码设密、昵称、登录记录 | 已完成 |
 | Vue 3 用户中心页面（登录、待补认证、已登录） | 已完成；登录页已移除手动粘贴票据卡片 |
 | 设备登记接口 | 已完成 |
@@ -101,19 +102,20 @@
 ## 5. 验收
 
 1. `gofmt -l .`、`go vet ./...`、`go test ./...` 通过。
-2. 新用户 `campus-login` 返回官方 `access_token`，用其调用 Casdoor
-   `/api/userinfo` 能读到 `tag=verified_student` 与 `properties.student_id`。
-3. 老用户重复登录同样返回官方令牌；未配置 master password 时返回 502。
-4. 任意第三方应用按 `THIRD_PARTY_INTEGRATION.md` 接入，不调用本服务。
-5. 浏览器登录页只出现用户中心登录入口，不再有手动粘贴 ST 卡片。
-6. 设置独立密码、修改昵称、查看登录记录、设备列表均可用。
-7. 代码与文档中不再出现 `sso/ticket`、`sso/exchange`、`SSO_CLIENTS`。
+2. 新用户 `campus-login` 返回本地 `token` 与 `student.studentId`，响应中不含 `access_token` / `refresh_token`。
+3. 老用户重复登录复用同一 `casdoor_user`，不产生第二个账号，响应同样只含 `token`。
+4. 梨课程客户端按 `THIRD_PARTY_INTEGRATION.md` 走 PKCE 拿到官方 `access_token`，用其调用 Casdoor
+   `/api/userinfo` 能读到 `tag=verified_student` 与 `properties.student_id`（该步骤由客户端完成，本服务不参与）。
+5. 任意第三方应用按 `THIRD_PARTY_INTEGRATION.md` 接入，不调用本服务。
+6. 浏览器登录页只出现用户中心登录入口，不再有手动粘贴 ST 卡片。
+7. 设置独立密码、修改昵称、查看登录记录、设备列表均可用。
+8. 代码与文档中不再出现 `sso/ticket`、`sso/exchange`、`SSO_CLIENTS`、`CASDOOR_MASTER_PASSWORD`。
 
 ## 6. 上线前置
 
 1. Casdoor 应用开启 JWT-Custom，把 `Tag` 与 `Properties` 加入令牌载荷。
-2. 配置 `CASDOOR_MASTER_PASSWORD`（与 Casdoor 组织 master password 一致）。
-3. 配置 `PUBLIC_BASE_URL=https://verify.njust.store` 与 Casdoor 回调地址。
+2. 配置 `PUBLIC_BASE_URL=https://verify.njust.store` 与 Casdoor 回调地址。
+3. 梨课程客户端接入 OAuth2 Authorization Code + PKCE，回调地址在用户中心应用登记。
 4. 第三方应用在 Casdoor 注册，拿到 `Client ID` / `Client Secret`。
 5. 用户中心证书通过 JWKS 自动发现，不手工分发 `.pem`。
 
@@ -121,8 +123,8 @@
 
 | 风险 | 影响 | 处理 |
 |---|---|---|
-| master password 泄漏 | 可冒充任意用户 | 只存服务端环境变量、最小权限、定期轮换、审计 |
-| Casdoor 不可用 | 无法登录/换 token | 已有本地会话按需降级；返回 502 并告警 |
+| 客户端 PKCE 实现有误 | 拿不到官方令牌或令牌被第三方误用 | 统一用成熟 OIDC 库，强制校验 iss/aud/exp/tag |
+| Casdoor 不可用 | 无法登录或刷新令牌 | 本地会话按需降级；客户端提示稍后重试 |
 | 第三方不校验 aud | 令牌跨应用重放 | 接入文档强制 aud/iss/exp/tag 四项断言 |
 | 客户端令牌落盘 | 设备丢失导致凭证泄漏 | 仅内存持有；后续接系统安全存储 |
 | 旧 auth 服务仍在 | 生态出现第二个 IdP | 明确下线计划，第三方只允许 Casdoor |

@@ -230,16 +230,16 @@ Authorization: Bearer <token>
       "emailVerified": false,
       "role": "student"
     },
-    "accountCenterUrl": "https://auth2.njust.store/account",
-    "access_token": "eyJhbGciOiJSUzI1NiIs...",
-    "refresh_token": "eyJhbGciOiJSUzI1NiIs...",
-    "token_type": "Bearer",
-    "expires_in": 604800
+    "accountCenterUrl": "https://auth2.njust.store/account"
   }
 }
 ```
 
-`token` 是本服务签发的本地会话，仅用于 `/api/user/*` 账号管理接口；`access_token`、`refresh_token` 是梨课程用户中心（Casdoor）签发的官方 OAuth2 令牌，客户端应使用它访问第三方校园应用与用户中心 `/api/userinfo`。新用户通过初始随机密码换取，老用户由服务端使用组织 master password 做 impersonation 换取；换取失败返回 502，**不签发不完整的登录态**。
+`token` 是本服务签发的本地会话，仅用于 `/api/user/*` 账号管理接口。本接口**只负责**核销学校票据、复用或新建账号并回写认证属性、写入本地绑定与审计、签发本地会话，响应中**不含** `access_token` 与 `refresh_token`。
+
+梨课程用户中心的官方 `access_token` / `refresh_token` 由**梨课程客户端**通过标准 OAuth2 Authorization Code + PKCE(S256) 自行获取与刷新，服务端不代取、不代签。该路径兼容微信/QQ 无密码账号与开启 MFA 的账号。
+
+账号归并：建号前先查本地 `student_profiles` 中该 `student_id` 是否已关联 `casdoor_user`，已关联则复用既有账号并回写属性，不按学号另建第二个账号。
 
 失败响应：
 
@@ -247,9 +247,9 @@ Authorization: Bearer <token>
 |---|---|---|
 | 400 | `invalid_request` | 请求体格式错误、缺少 ticket 或 service、service 非白名单、ticket 与回跳地址冲突、学号格式不正确 |
 | 401 | `unauthorized` | 学校票据无效或已使用 |
-| 409 | `conflict` | 该票据已被使用 |
+| 409 | `conflict` | 该票据已被使用，或账号中心账号已绑定其他学号 |
 | 429 | `rate_limited` | 同一 IP 每分钟超过 30 次 |
-| 502 | `upstream_failed` | 学校系统、账号中心不可用，或用户中心官方令牌换取失败 |
+| 502 | `upstream_failed` | 学校系统或账号中心不可用 |
 
 ### 4.2 GET /api/auth/login-url
 
