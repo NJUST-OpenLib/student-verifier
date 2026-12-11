@@ -22,3 +22,6 @@ Thumbs.db
 .itest-work/
 .uitest-work/
 .verify/
+
+# 本地自检探针，含账号中心与学校系统凭据的读取逻辑，不入库
+tool/
