@@ -23,6 +23,8 @@ web/embed.go                静态资源内嵌入口
 deploy/                     systemd 单元、Caddyfile 示例与部署说明
 docs/API.md                 接口文档，含字段表、示例与错误码
 docs/ROADMAP.md             用户中心改造与身份接入计划
+docs/THIRD_PARTY_INTEGRATION.md  第三方应用 OIDC 接入规范
+docs/DEPLOYMENT_CHECKLIST.md     上线部署清单
 scripts/integration_test.sh 接口联调脚本
 docs/DESIGN_AND_SPEC.md     接口契约与实现规范
 .env.example                引导配置模板
