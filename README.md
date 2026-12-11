@@ -34,8 +34,7 @@ docs/DESIGN_AND_SPEC.md     接口契约与实现规范
 
 ```
 cp .env.example env/.env
-# 编辑 env/.env，至少填写 SESSION_SECRET、CASDOOR_CLIENT_SECRET、
-# CASDOOR_MASTER_PASSWORD、SMTP_PASS
+# 编辑 env/.env，至少填写 SESSION_SECRET、CASDOOR_CLIENT_SECRET、SMTP_PASS
 go run .
 ```
 
@@ -118,7 +117,7 @@ POST /api/auth/campus-login
 
 成功响应包含 `token`、`expiresAt`、`isNewUser`、`student.studentId`、`student.email`、`student.role`、`accountCenterUrl`。
 
-登录成功后，服务端会向 Casdoor 换取官方 OAuth2 令牌，并在响应中返回 `access_token`、`refresh_token`、`token_type`、`expires_in`。新用户使用刚生成的随机初始密码换取；已有用户使用组织 master password（`CASDOOR_MASTER_PASSWORD`）做 impersonation。换取失败返回 502，不签发不完整登录态。初始密码与 master password 都只在服务端内存/环境变量中使用，不写库、不写日志、不下发客户端。
+响应中只有本服务签发的本地 `token`，不含官方 OAuth2 令牌。梨课程用户中心的 `access_token` 与 `refresh_token` 由梨课程客户端通过 OAuth2 Authorization Code + PKCE 自行获取与刷新，本服务既不代取也不代签，因此不存在「换票失败是否阻断登录」的分支。
 
 直登请求还可携带可选设备字段 `deviceId`、`deviceName`、`platform`、`appVersion`，登录成功后按 `(学号, deviceId)` 登记一台设备，供账号中心展示。设备记录不是认证因子，也不承担会话吊销职责；登记失败只记录告警，不影响登录结果。`deviceId` 需为 8 到 128 个安全字符（字母、数字与 `.` `_` `:` `-`），展示字段落库前按长度截断。字段级约束见 `docs/API.md` 第 4.1 节。
 

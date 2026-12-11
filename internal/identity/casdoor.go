@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"github.com/njust-store/student-verifier/internal/config"
@@ -16,10 +15,9 @@ import (
 
 // CasdoorProvider 通过 Casdoor OpenAPI 管理学生账号。
 type CasdoorProvider struct {
-	client         *casdoorsdk.Client
-	org            string
-	masterPassword string
-	logger         *slog.Logger
+	client *casdoorsdk.Client
+	org    string
+	logger *slog.Logger
 }
 
 // NewCasdoor 构造 Casdoor 客户端。
@@ -33,10 +31,9 @@ func NewCasdoor(cfg config.Casdoor, logger *slog.Logger) *CasdoorProvider {
 		cfg.Application,
 	)
 	return &CasdoorProvider{
-		client:         client,
-		org:            cfg.Organization,
-		masterPassword: strings.TrimSpace(cfg.MasterPassword),
-		logger:         logger,
+		client: client,
+		org:    cfg.Organization,
+		logger: logger,
 	}
 }
 
@@ -117,71 +114,6 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 		p.logger.Info("已创建学生账号", slog.String("student_id", student.StudentID))
 	}
 	return true, initialPassword, nil
-}
-
-// PasswordGrant 使用密码模式向 Casdoor 换取标准 OAuth2 访问令牌。
-// 仅在首次建号时可用，失败不影响主流程，由调用方决定是否忽略。
-func (p *CasdoorProvider) PasswordGrant(ctx context.Context, username, password string) (*ExternalToken, error) {
-	if username == "" || password == "" {
-		return nil, errors.New("换取令牌缺少账号或密码")
-	}
-
-	token, err := p.client.WithContext(ctx).GetOAuthTokenByPassword(username, password)
-	if err != nil {
-		return nil, fmt.Errorf("换取身份中心令牌失败: %w", err)
-	}
-	if token == nil || token.AccessToken == "" {
-		return nil, errors.New("换取身份中心令牌失败: 响应缺少 access_token")
-	}
-
-	expiresIn := int64(0)
-	if !token.Expiry.IsZero() {
-		expiresIn = int64(time.Until(token.Expiry).Seconds())
-		if expiresIn < 0 {
-			expiresIn = 0
-		}
-	}
-
-	return &ExternalToken{
-		AccessToken:  token.AccessToken,
-		TokenType:    token.Type(),
-		RefreshToken: token.RefreshToken,
-		ExpiresIn:    expiresIn,
-	}, nil
-}
-
-// UserCenterToken 为已存在账号换取梨课程用户中心官方令牌。
-//
-// 使用 Casdoor 组织级 master password 做 impersonation；该密码只在服务端环境变量中，
-// 绝不下发客户端。生产环境必须配置 CASDOOR_MASTER_PASSWORD。
-func (p *CasdoorProvider) UserCenterToken(ctx context.Context, username string) (*ExternalToken, error) {
-	if strings.TrimSpace(username) == "" {
-		return nil, errors.New("换取令牌缺少账号")
-	}
-	if p.masterPassword == "" {
-		return nil, errors.New("未配置 CASDOOR_MASTER_PASSWORD，无法为已有账号换取用户中心令牌")
-	}
-
-	token, err := p.client.WithContext(ctx).ImpersonateUser(username, p.masterPassword)
-	if err != nil {
-		return nil, fmt.Errorf("换取用户中心官方令牌失败: %w", err)
-	}
-	if token == nil || token.AccessToken == "" {
-		return nil, errors.New("换取用户中心官方令牌失败: 响应缺少 access_token")
-	}
-	expiresIn := int64(0)
-	if !token.Expiry.IsZero() {
-		expiresIn = int64(time.Until(token.Expiry).Seconds())
-		if expiresIn < 0 {
-			expiresIn = 0
-		}
-	}
-	return &ExternalToken{
-		AccessToken:  token.AccessToken,
-		TokenType:    token.Type(),
-		RefreshToken: token.RefreshToken,
-		ExpiresIn:    expiresIn,
-	}, nil
 }
 
 // ExchangeCode 用 OAuth2 授权码换取账号中心账号。

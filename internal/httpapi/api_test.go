@@ -39,8 +39,6 @@ type fakeIdentity struct {
 	customPwd    map[string]bool
 	profileErr   error
 	fail         bool
-	tokenErr     error
-	issuedToken  *identity.ExternalToken
 }
 
 func newFakeIdentity() *fakeIdentity {
@@ -51,12 +49,6 @@ func newFakeIdentity() *fakeIdentity {
 		accounts:     make(map[string]string),
 		displayNames: make(map[string]string),
 		customPwd:    make(map[string]bool),
-		issuedToken: &identity.ExternalToken{
-			AccessToken:  "fake-user-center-access-token",
-			RefreshToken: "fake-user-center-refresh-token",
-			TokenType:    "Bearer",
-			ExpiresIn:    3600,
-		},
 	}
 }
 
@@ -71,32 +63,6 @@ func (f *fakeIdentity) EnsureStudent(_ context.Context, student identity.Student
 	}
 	f.users[student.StudentID] = student
 	return true, "temp-password", nil
-}
-
-// PasswordGrant 模拟密码模式换取身份中心令牌，供可选字段测试使用。
-func (f *fakeIdentity) PasswordGrant(_ context.Context, username, password string) (*identity.ExternalToken, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.tokenErr != nil {
-		return nil, f.tokenErr
-	}
-	if username == "" || password == "" {
-		return nil, errors.New("缺少账号或密码")
-	}
-	return f.issuedToken, nil
-}
-
-// UserCenterToken 模拟为已有账号签发用户中心官方令牌。
-func (f *fakeIdentity) UserCenterToken(_ context.Context, username string) (*identity.ExternalToken, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.tokenErr != nil {
-		return nil, f.tokenErr
-	}
-	if username == "" {
-		return nil, errors.New("缺少账号")
-	}
-	return f.issuedToken, nil
 }
 
 func (f *fakeIdentity) SetPassword(_ context.Context, studentID, newPassword string) error {
@@ -434,76 +400,6 @@ func TestCampusLoginCreatesAccount(t *testing.T) {
 	}
 	if profile.LoginCount != 1 || profile.CasdoorUser != testAdminID {
 		t.Fatalf("档案写入异常: %+v", profile)
-	}
-}
-
-func TestCampusLoginReturnsUserCenterTokenOnFirstLogin(t *testing.T) {
-	env := newTestEnv(t)
-	env.identity.issuedToken = &identity.ExternalToken{
-		AccessToken:  "user-center-access-token",
-		RefreshToken: "user-center-refresh-token",
-		TokenType:    "Bearer",
-		ExpiresIn:    3600,
-	}
-
-	_, data := login(t, env.router, "ST-good")
-
-	if data["access_token"] != "user-center-access-token" {
-		t.Fatalf("首次建号应返回用户中心官方令牌，实际: %v", data["access_token"])
-	}
-	if data["refresh_token"] != "user-center-refresh-token" {
-		t.Fatalf("refresh_token 错误: %v", data["refresh_token"])
-	}
-	if data["token_type"] != "Bearer" {
-		t.Fatalf("令牌类型错误: %v", data["token_type"])
-	}
-	if expiresIn, _ := data["expires_in"].(float64); expiresIn != 3600 {
-		t.Fatalf("令牌有效期错误: %v", data["expires_in"])
-	}
-}
-
-func TestCampusLoginFailsWhenUserCenterTokenUnavailable(t *testing.T) {
-	env := newTestEnv(t)
-	env.identity.tokenErr = errors.New("user center unavailable")
-
-	status, response := call(t, env.router, http.MethodPost, "/api/auth/campus-login", map[string]string{
-		"ticket":  "ST-good",
-		"service": "https://bkjw.njust.edu.cn/index",
-	}, "")
-	if status != http.StatusBadGateway {
-		t.Fatalf("官方令牌换取失败应返回 502，实际 %d", status)
-	}
-	if response.Error == nil || response.Error.Code != codeUpstreamFailed {
-		t.Fatalf("错误码错误: %+v", response.Error)
-	}
-}
-
-func TestCampusLoginReturnsUserCenterTokenForReturningUser(t *testing.T) {
-	env := newTestEnv(t)
-	env.identity.issuedToken = &identity.ExternalToken{
-		AccessToken: "returning-user-token",
-		TokenType:   "Bearer",
-		ExpiresIn:   1800,
-	}
-
-	login(t, env.router, "ST-good")
-
-	status, response := call(t, env.router, http.MethodPost, "/api/auth/campus-login", map[string]string{
-		"ticket":  "ST-good-second",
-		"service": "https://bkjw.njust.edu.cn/index",
-	}, "")
-	if status != http.StatusOK {
-		t.Fatalf("二次登录失败: %d", status)
-	}
-	var data map[string]any
-	if err := json.Unmarshal(response.Data, &data); err != nil {
-		t.Fatalf("解析响应失败: %v", err)
-	}
-	if created, _ := data["isNewUser"].(bool); created {
-		t.Fatal("二次登录不应标记为新用户")
-	}
-	if data["access_token"] != "returning-user-token" {
-		t.Fatalf("老用户也应拿到官方令牌，实际: %v", data["access_token"])
 	}
 }
 

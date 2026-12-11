@@ -24,28 +24,6 @@ type Provider interface {
 	Exists(ctx context.Context, studentID string) (bool, error)
 }
 
-// ExternalToken 是身份中心签发的访问令牌，用于可选的直接调用 Casdoor 接口。
-type ExternalToken struct {
-	AccessToken  string
-	TokenType    string
-	RefreshToken string
-	ExpiresIn    int64
-}
-
-// PasswordTokenProvider 是用密码模式换取身份中心令牌的可选能力。
-// 只有首次静默建号时手里存在刚生成的随机密码，才具备调用条件。
-type PasswordTokenProvider interface {
-	PasswordGrant(ctx context.Context, username, password string) (*ExternalToken, error)
-}
-
-// UserCenterTokenProvider 为已存在账号换取梨课程用户中心官方令牌。
-//
-// 实现必须只在服务端使用高权限凭据（例如 Casdoor 组织 master password），
-// 不能把该凭据下发给客户端。
-type UserCenterTokenProvider interface {
-	UserCenterToken(ctx context.Context, username string) (*ExternalToken, error)
-}
-
 // Account 是账号中心返回的账号身份快照。
 type Account struct {
 	Name        string

@@ -95,13 +95,6 @@ type campusLoginResponse struct {
 	IsNewUser        bool        `json:"isNewUser"`
 	Student          studentView `json:"student"`
 	AccountCenterURL string      `json:"accountCenterUrl"`
-
-	// 梨课程用户中心（Casdoor）官方 OAuth2 令牌。
-	// 客户端后续访问第三方应用/用户中心时使用它，不再依赖本服务自建票据。
-	UserCenterAccessToken  string `json:"access_token,omitempty"`
-	UserCenterRefreshToken string `json:"refresh_token,omitempty"`
-	UserCenterTokenType    string `json:"token_type,omitempty"`
-	UserCenterExpiresIn    int64  `json:"expires_in,omitempty"`
 }
 
 // campusLogin 核销学校系统 票据，静默建立账号并签发登录态。
@@ -176,7 +169,7 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 	email := studentID + h.settings.EmailSuffix(ctx)
 	displayName := pickDisplayName(result.Attributes, studentID)
 
-	created, initialPassword, err := h.identity.EnsureStudent(ctx, identity.Student{
+	created, _, err := h.identity.EnsureStudent(ctx, identity.Student{
 		StudentID:   studentID,
 		Email:       email,
 		DisplayName: displayName,
@@ -219,47 +212,6 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		Student:          h.studentView(profile, h.roleOf(studentID)),
 		AccountCenterURL: h.accountCenterURL(),
 	}
-
-	// 关键闭环：无论新老用户，都必须拿到梨课程用户中心官方 OAuth2 令牌。
-	// 新用户可用刚生成的随机初始密码走 password grant；老用户没有密码，
-	// 由服务端用组织 master password 做 impersonation（只在服务端使用）。
-	var userCenterToken *identity.ExternalToken
-	if created && initialPassword != "" {
-		if exchanger, ok := h.identity.(identity.PasswordTokenProvider); ok {
-			token, exchangeErr := exchanger.PasswordGrant(ctx, studentID, initialPassword)
-			if exchangeErr != nil {
-				h.log.Warn("新用户密码模式换取用户中心令牌失败，尝试 impersonation",
-					"student_id", studentID,
-					"error", exchangeErr.Error(),
-					"request_id", c.GetString(contextRequestID),
-				)
-			} else {
-				userCenterToken = token
-			}
-		}
-	}
-	if userCenterToken == nil {
-		if provider, ok := h.identity.(identity.UserCenterTokenProvider); ok {
-			token, exchangeErr := provider.UserCenterToken(ctx, studentID)
-			if exchangeErr != nil {
-				h.log.Error("换取梨课程用户中心官方令牌失败",
-					"student_id", studentID,
-					"error", exchangeErr.Error(),
-					"request_id", c.GetString(contextRequestID),
-				)
-			} else {
-				userCenterToken = token
-			}
-		}
-	}
-	if userCenterToken == nil || userCenterToken.AccessToken == "" {
-		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "梨课程用户中心暂时无法签发登录态，请稍后重试")
-		return
-	}
-	response.UserCenterAccessToken = userCenterToken.AccessToken
-	response.UserCenterRefreshToken = userCenterToken.RefreshToken
-	response.UserCenterTokenType = userCenterToken.TokenType
-	response.UserCenterExpiresIn = userCenterToken.ExpiresIn
 
 	h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", created))
 

@@ -22,13 +22,12 @@ const (
 
 // Casdoor 保存访问 Casdoor 服务所需的引导配置。
 type Casdoor struct {
-	Endpoint       string
-	ClientID       string
-	ClientSecret   string
-	Organization   string
-	Application    string
-	Certificate    string
-	MasterPassword string
+	Endpoint     string
+	ClientID     string
+	ClientSecret string
+	Organization string
+	Application  string
+	Certificate  string
 }
 
 // SettingsSeed 保存写入 system_settings 表的初始值。
@@ -82,13 +81,12 @@ func Load() (*Config, error) {
 		SessionSecret: env("SESSION_SECRET", ""),
 		EnvFile:       envFile,
 		Casdoor: Casdoor{
-			Endpoint:       strings.TrimRight(env("CASDOOR_ENDPOINT", ""), "/"),
-			ClientID:       env("CASDOOR_CLIENT_ID", ""),
-			ClientSecret:   env("CASDOOR_CLIENT_SECRET", ""),
-			Organization:   env("CASDOOR_ORGANIZATION_NAME", ""),
-			Application:    env("CASDOOR_APPLICATION_NAME", ""),
-			Certificate:    normalizePEM(env("CASDOOR_CERTIFICATE", "")),
-			MasterPassword: env("CASDOOR_MASTER_PASSWORD", ""),
+			Endpoint:     strings.TrimRight(env("CASDOOR_ENDPOINT", ""), "/"),
+			ClientID:     env("CASDOOR_CLIENT_ID", ""),
+			ClientSecret: env("CASDOOR_CLIENT_SECRET", ""),
+			Organization: env("CASDOOR_ORGANIZATION_NAME", ""),
+			Application:  env("CASDOOR_APPLICATION_NAME", ""),
+			Certificate:  normalizePEM(env("CASDOOR_CERTIFICATE", "")),
 		},
 		Seed: SettingsSeed{
 			SchoolAuthBaseURL: strings.TrimRight(env("SCHOOL_AUTH_BASE_URL",
@@ -147,12 +145,6 @@ func (c *Config) validate() error {
 	}
 	if err := requireCertificate("CASDOOR_CERTIFICATE", c.Casdoor.Certificate); err != nil {
 		return err
-	}
-	if c.Casdoor.MasterPassword != "" && len(c.Casdoor.MasterPassword) < 16 {
-		return errors.New("CASDOOR_MASTER_PASSWORD 长度不足，要求不少于 16 个字符")
-	}
-	if c.AppEnv == EnvProduction && c.Casdoor.MasterPassword == "" {
-		return errors.New("生产环境必须配置 CASDOOR_MASTER_PASSWORD，用于为已有账号签发用户中心令牌")
 	}
 	if err := requireAbsoluteHTTPURL("CAS_BASE_URL", c.Seed.SchoolAuthBaseURL); err != nil {
 		return err
