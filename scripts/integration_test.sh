@@ -391,12 +391,12 @@ if [ -n "$PYTHON" ]; then
 else
   check "直登请求体超限返回 400" "400" POST "/api/auth/campus-login" "" "" "缺少 python，无法生成超限请求体"
 fi
-check "直登无效票据（真实 CAS）" "401 502" POST "/api/auth/campus-login" \
+check "直登无效票据（真实学校系统）" "401 502" POST "/api/auth/campus-login" \
   '{"rawUrl":"https://bkjw.njust.edu.cn/login?ticket=ST-itest-invalid"}'
-check "补认证无效票据（真实 CAS）" "401 502" POST "/api/verify/cas/ticket" \
+check "补认证无效票据（真实学校系统）" "401 502" POST "/api/verify/school/ticket" \
   '{"ticket":"ST-itest-invalid","service":"https://bkjw.njust.edu.cn/login"}' "$UPGRADED_TOKEN"
-check "补认证空请求体返回 400" "400" POST "/api/verify/cas/ticket" '{}' "$UPGRADED_TOKEN"
-check "补认证未登录返回 401" "401" POST "/api/verify/cas/ticket" '{}'
+check "补认证空请求体返回 400" "400" POST "/api/verify/school/ticket" '{}' "$UPGRADED_TOKEN"
+check "补认证未登录返回 401" "401" POST "/api/verify/school/ticket" '{}'
 echo
 
 # ---------------------------------------------------------------- F OAuth

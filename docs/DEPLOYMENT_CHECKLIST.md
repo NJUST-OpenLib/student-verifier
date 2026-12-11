@@ -9,8 +9,8 @@
 - [ ] `CASDOOR_ORGANIZATION_NAME` / `CASDOOR_APPLICATION_NAME`
 - [ ] **`CASDOOR_MASTER_PASSWORD`**：与 Casdoor 组织 Master Password 一致，仅服务端保存
 - [ ] 确认 `.env` 中没有 `SSO_CLIENTS`、`SSO_TICKET_TTL_SECONDS`、`SSO_USER_ID_SECRET`
-- [ ] `CAS_BASE_URL=https://ids.njust.edu.cn/authserver`
-- [ ] `ALLOWED_CAS_HOSTS` 至少包含 `bkjw.njust.edu.cn`
+- [ ] `SCHOOL_AUTH_BASE_URL=https://ids.njust.edu.cn/authserver`（旧名 `CAS_BASE_URL`）
+- [ ] `ALLOWED_SCHOOL_HOSTS`（旧名 `ALLOWED_CAS_HOSTS`） 至少包含 `bkjw.njust.edu.cn`
 - [ ] 执行 `gofmt -l .`（排除 `.probe3`、`.uitest-work` 等临时目录）、`go vet ./...`、`go test ./...`
 - [ ] 部署后检查日志不出现学校密码、初始密码、master password、access_token、refresh_token
 
