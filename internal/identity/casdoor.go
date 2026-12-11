@@ -47,7 +47,15 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 
 	client := p.client.WithContext(ctx)
 
-	if existing, err := client.GetUser(student.StudentID); err == nil && existing != nil && existing.Name != "" {
+	// 已绑定学号的账号优先：账号中心里这个学生的账号可能叫 user_qs38p7（微信注册后
+	// 用教育邮箱补绑），此时按学号查找必然落空，直接 AddUser 会造出第二个账号。
+	accountName := strings.TrimSpace(student.CasdoorUser)
+	if accountName == "" {
+		accountName = student.StudentID
+	}
+
+	existing, lookupErr := client.GetUser(accountName)
+	if lookupErr == nil && existing != nil && existing.Name != "" {
 		// 老账号也必须回写认证标签与学号属性，避免历史账号或人工修改后状态漂移。
 		if existing.Properties == nil {
 			existing.Properties = map[string]string{}
@@ -65,8 +73,8 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 			existing.Properties["student_id"] = student.StudentID
 			changed = true
 		}
-		if existing.Properties["verified_by"] != "school_auth" {
-			existing.Properties["verified_by"] = "school_auth"
+		if existing.Properties["verified_by"] != VerifiedBySchoolAuth {
+			existing.Properties["verified_by"] = VerifiedBySchoolAuth
 			changed = true
 		}
 		if changed {
@@ -75,6 +83,12 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 			}
 		}
 		return false, "", nil
+	}
+
+	// 本地已绑定账号中心账号，但用户中心查不到它：属于数据不一致，
+	// 此处按学号新建只会让同一学生出现两个账号，因此直接失败等待人工处理。
+	if accountName != student.StudentID {
+		return false, "", fmt.Errorf("账号中心账号 %s 不存在，无法复用既有绑定", accountName)
 	}
 
 	initialPassword, err := randomPassword()
@@ -98,7 +112,7 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 		Password:      initialPassword,
 		Properties: map[string]string{
 			"student_id":  student.StudentID,
-			"verified_by": "school_auth",
+			"verified_by": VerifiedBySchoolAuth,
 		},
 	}
 
@@ -271,9 +285,13 @@ func (p *CasdoorProvider) MarkCustomPassword(ctx context.Context, casdoorUser st
 }
 
 // MarkVerified 把核验标签与学号属性回写到账号中心账号。
-func (p *CasdoorProvider) MarkVerified(ctx context.Context, casdoorUser, studentID string) error {
+// verifiedBy 区分本次核验来自学校票据还是教育邮箱，写入 Properties["verified_by"]。
+func (p *CasdoorProvider) MarkVerified(ctx context.Context, casdoorUser, studentID, verifiedBy string) error {
 	if strings.TrimSpace(casdoorUser) == "" || strings.TrimSpace(studentID) == "" {
 		return errors.New("回写核验状态缺少账号或学号")
+	}
+	if verifiedBy != VerifiedBySchoolAuth && verifiedBy != VerifiedByEduEmail {
+		return fmt.Errorf("核验来源取值非法: %s", verifiedBy)
 	}
 
 	client := p.client.WithContext(ctx)
@@ -291,7 +309,7 @@ func (p *CasdoorProvider) MarkVerified(ctx context.Context, casdoorUser, student
 		user.Properties = make(map[string]string, 2)
 	}
 	user.Properties["student_id"] = studentID
-	user.Properties["verified_by"] = "student_verifier"
+	user.Properties["verified_by"] = verifiedBy
 
 	ok, err := client.UpdateUser(user)
 	if err != nil {

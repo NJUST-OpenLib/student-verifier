@@ -34,6 +34,7 @@ type fakeIdentity struct {
 	users        map[string]identity.Student
 	passwords    map[string]string
 	marked       map[string]string
+	markSource   map[string]string
 	accounts     map[string]string
 	displayNames map[string]string
 	customPwd    map[string]bool
@@ -46,6 +47,7 @@ func newFakeIdentity() *fakeIdentity {
 		users:        make(map[string]identity.Student),
 		passwords:    make(map[string]string),
 		marked:       make(map[string]string),
+		markSource:   make(map[string]string),
 		accounts:     make(map[string]string),
 		displayNames: make(map[string]string),
 		customPwd:    make(map[string]bool),
@@ -58,10 +60,14 @@ func (f *fakeIdentity) EnsureStudent(_ context.Context, student identity.Student
 	if f.fail {
 		return false, "", errors.New("上游不可用")
 	}
-	if _, exists := f.users[student.StudentID]; exists {
+	account := student.CasdoorUser
+	if account == "" {
+		account = student.StudentID
+	}
+	if _, exists := f.users[account]; exists {
 		return false, "", nil
 	}
-	f.users[student.StudentID] = student
+	f.users[account] = student
 	return true, "temp-password", nil
 }
 
@@ -82,14 +88,15 @@ func (f *fakeIdentity) Exists(_ context.Context, studentID string) (bool, error)
 	return exists, nil
 }
 
-// MarkVerified 记录回写的核验标签，供补认证测试断言。
-func (f *fakeIdentity) MarkVerified(_ context.Context, casdoorUser, studentID string) error {
+// MarkVerified 记录回写的核验标签与来源，供补认证测试断言。
+func (f *fakeIdentity) MarkVerified(_ context.Context, casdoorUser, studentID, verifiedBy string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail {
 		return errors.New("上游不可用")
 	}
 	f.marked[casdoorUser] = studentID
+	f.markSource[casdoorUser] = verifiedBy
 	return nil
 }
 
@@ -111,6 +118,13 @@ func (f *fakeIdentity) markOf(casdoorUser string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.marked[casdoorUser]
+}
+
+// markSourceOf 返回回写时记录的核验来源。
+func (f *fakeIdentity) markSourceOf(casdoorUser string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.markSource[casdoorUser]
 }
 
 // Profile 返回账号中心账号快照，昵称与密码状态取自测试注入的映射。

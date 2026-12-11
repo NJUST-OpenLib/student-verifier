@@ -169,8 +169,21 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 	email := studentID + h.settings.EmailSuffix(ctx)
 	displayName := pickDisplayName(result.Attributes, studentID)
 
+	// 账号归并：该学号若已关联账号中心账号（例如微信注册后用教育邮箱绑定得到的
+	// user_qs38p7），一律复用该账号，绝不按学号再建一个，否则同一学生会分裂成两个账号。
+	casdoorUser := studentID
+	if existing, lookupErr := h.store.GetProfile(ctx, studentID); lookupErr == nil {
+		if bound := strings.TrimSpace(existing.CasdoorUser); bound != "" {
+			casdoorUser = bound
+		}
+	} else if !errors.Is(lookupErr, store.ErrProfileNotFound) {
+		h.internalError(c, "读取学生档案失败", lookupErr)
+		return
+	}
+
 	created, _, err := h.identity.EnsureStudent(ctx, identity.Student{
 		StudentID:   studentID,
+		CasdoorUser: casdoorUser,
 		Email:       email,
 		DisplayName: displayName,
 		Tag:         identity.VerifiedTag,
@@ -185,7 +198,7 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 		return
 	}
 
-	profile, _, err := h.store.UpsertProfile(ctx, studentID, result.StudentID, email, studentID)
+	profile, _, err := h.store.UpsertProfile(ctx, studentID, result.StudentID, email, casdoorUser)
 	if err != nil {
 		if errors.Is(err, store.ErrCasdoorUserBound) {
 			respondError(c, http.StatusConflict, codeConflict, "该账号中心账号已绑定其他学号")
@@ -198,7 +211,7 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 	// 档案写入成功后登记本次登录设备；失败只告警，不影响登录结果。
 	h.registerDevice(ctx, c, studentID, device)
 
-	token, expiresAt, err := h.issueSession(ctx, studentID, studentID)
+	token, expiresAt, err := h.issueSession(ctx, studentID, casdoorUser)
 	if err != nil {
 		h.internalError(c, "签发登录态失败", err)
 		return
@@ -546,7 +559,7 @@ func (h *Handlers) confirmEmailCode(c *gin.Context) {
 			h.internalError(c, "更新邮箱验证状态失败", err)
 			return
 		}
-		synced := h.markVerified(ctx, casdoorUser, studentID)
+		synced := h.markVerified(ctx, casdoorUser, studentID, identity.VerifiedByEduEmail)
 		h.writeAudit(ctx, "email_verified", studentID, clientIP(c), "email="+maskEmail(record.Email))
 		respondOK(c, confirmEmailResponse{
 			EmailVerified: true,
@@ -577,7 +590,7 @@ func (h *Handlers) confirmEmailCode(c *gin.Context) {
 		return
 	}
 
-	synced := h.markVerified(ctx, casdoorUser, studentID)
+	synced := h.markVerified(ctx, casdoorUser, studentID, identity.VerifiedByEduEmail)
 	token, expiresAt, err := h.issueSession(ctx, studentID, casdoorUser)
 	if err != nil {
 		h.internalError(c, "签发登录态失败", err)

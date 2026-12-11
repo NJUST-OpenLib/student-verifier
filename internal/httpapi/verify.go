@@ -100,8 +100,11 @@ func (h *Handlers) verifySchoolTicket(c *gin.Context) {
 	}
 
 	email := studentID + h.settings.EmailSuffix(ctx)
+	// 补认证会话本身已带账号中心账号名，建号时必须沿用它：
+	// 留空会按学号另建账号，微信或 QQ 注册的学生就会分裂成两个账号。
 	if _, _, ensureErr := h.identity.EnsureStudent(ctx, identity.Student{
 		StudentID:   studentID,
+		CasdoorUser: casdoorUser,
 		Email:       email,
 		DisplayName: pickDisplayName(result.Attributes, studentID),
 		Tag:         identity.VerifiedTag,
@@ -129,7 +132,7 @@ func (h *Handlers) verifySchoolTicket(c *gin.Context) {
 		return
 	}
 
-	synced := h.markVerified(ctx, casdoorUser, studentID)
+	synced := h.markVerified(ctx, casdoorUser, studentID, identity.VerifiedBySchoolAuth)
 
 	token, expiresAt, err := h.issueSession(ctx, studentID, casdoorUser)
 	if err != nil {
@@ -166,12 +169,13 @@ func (h *Handlers) roleOf(studentID string) string {
 }
 
 // markVerified 把核验结果回写账号中心，失败只告警不影响本地绑定。
-func (h *Handlers) markVerified(ctx context.Context, casdoorUser, studentID string) bool {
+// verifiedBy 只能取 identity.VerifiedBySchoolAuth 或 identity.VerifiedByEduEmail。
+func (h *Handlers) markVerified(ctx context.Context, casdoorUser, studentID, verifiedBy string) bool {
 	marker, ok := h.identity.(identity.VerifiedMarker)
 	if !ok {
 		return false
 	}
-	if err := marker.MarkVerified(ctx, casdoorUser, studentID); err != nil {
+	if err := marker.MarkVerified(ctx, casdoorUser, studentID, verifiedBy); err != nil {
 		h.log.Warn("回写账号中心核验状态失败",
 			"casdoor_user", casdoorUser,
 			"student_id", studentID,
