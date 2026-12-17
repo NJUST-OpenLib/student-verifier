@@ -218,6 +218,7 @@ func TestPendingSessionCannotSetPassword(t *testing.T) {
 
 func TestPendingProfileReportsPendingState(t *testing.T) {
 	env := newTestEnv(t)
+	env.identity.wechat["wechat_abc"] = "wx-openid"
 	token := pendingSession(t, env, "wechat_abc")
 
 	status, response := call(t, env.router, http.MethodGet, "/api/user/profile", nil, token)
@@ -233,6 +234,16 @@ func TestPendingProfileReportsPendingState(t *testing.T) {
 	}
 	if data["casdoorUser"] != "wechat_abc" {
 		t.Fatalf("账号中心账号错误: %v", data["casdoorUser"])
+	}
+	// 待补认证会话同样要带齐四个绑定键，徽标才能如实展示已绑定的社交账号。
+	bindings, _ := data["bindings"].(map[string]any)
+	for _, key := range []string{"schoolBound", "emailBound", "wechatBound", "qqBound"} {
+		if _, ok := bindings[key]; !ok {
+			t.Fatalf("待补认证档案缺少 %s: %+v", key, bindings)
+		}
+	}
+	if bindings["wechatBound"] != true || bindings["qqBound"] != false {
+		t.Fatalf("社交绑定状态错误: %+v", bindings)
 	}
 }
 
