@@ -474,5 +474,5 @@ curl -s -X POST http://127.0.0.1:18977/api/auth/campus-login \
 3. 运行：systemd 单元 `student-verifier.service`，已 `enable` 并常驻；环境文件 `/etc/student-verifier/env`（`APP_ENV=production`、`PUBLIC_BASE_URL=https://verify.njust.store`、`ALLOWED_ORIGINS=https://course.njust.store`、`PORT=5505`、`SQLITE_PATH=/var/lib/student-verifier/student_verifier.db`、`SESSION_SECRET` 新生成，其余 Casdoor 与 SMTP 字段沿用本机 `env/.env`）。端口取 5505 是为与 AcePanel 站点已配置的反向代理目标一致。
 4. 反向代理：AcePanel 站点 `verify_njust_store`，Let's Encrypt 证书，`/` 反代到 `http://127.0.0.1:5505`（`proxy_buffering off`）。
 5. 验证：`https://verify.njust.store/healthz` 返回 200 与版本 0.5.0；首页 200（63423 字节）；带 `Origin: https://course.njust.store` 的预检返回 204 且带 `Access-Control-Allow-Origin` 与 `Vary: Origin`，未登记来源不带允许头。
-7. 2026-12-18 补丁：进程改为默认只监听 `127.0.0.1`（引导配置 `LISTEN_HOST`，默认 `127.0.0.1`），环境文件显式写入 `LISTEN_HOST=127.0.0.1` 后重启，`ss` 显示只监听 `127.0.0.1:5505`，公网仍经 nginx 正常访问。
 6. 待补：环境文件里 `ADMIN_STUDENT_IDS` 为空（本机 `env/.env` 未填），需要管理员账号时补上学号并重启；Casdoor 后台 `app_course` 仍需按 5.2 节配置。
+7. 2026-12-18 补丁：进程改为默认只监听 `127.0.0.1`（引导配置 `LISTEN_HOST`，默认 `127.0.0.1`），环境文件显式写入 `LISTEN_HOST=127.0.0.1` 后重启，`ss` 显示只监听 `127.0.0.1:5505`，公网仍经 nginx 正常访问。
