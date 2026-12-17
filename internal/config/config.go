@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -47,6 +48,7 @@ type SettingsSeed struct {
 type Config struct {
 	AppEnv          string
 	Port            int
+	ListenHost      string
 	PublicBaseURL   string
 	SQLitePath      string
 	LogLevel        string
@@ -79,6 +81,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		AppEnv:        strings.ToLower(env("APP_ENV", EnvDevelopment)),
 		Port:          envInt("PORT", 8080),
+		ListenHost:    env("LISTEN_HOST", "127.0.0.1"),
 		PublicBaseURL: strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
 		SQLitePath:    env("SQLITE_PATH", "./data/student_verifier.db"),
 		LogLevel:      strings.ToLower(env("LOG_LEVEL", "info")),
@@ -129,9 +132,27 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// ListenAddr 返回 HTTP 服务实际监听的地址。
+//
+// 进程只应绑定回环地址，由本机反向代理（nginx 等）对外提供 HTTPS，管理面与
+// 业务端口都不直接暴露到公网。LISTEN_HOST 未设置时同样按 127.0.0.1 处理。
+func (c *Config) ListenAddr() string {
+	host := c.ListenHost
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, strconv.Itoa(c.Port))
+}
+
 func (c *Config) validate() error {
 	if c.Port < 1 || c.Port > 65535 {
 		return fmt.Errorf("PORT 取值非法: %d", c.Port)
+	}
+	if c.ListenHost == "" {
+		c.ListenHost = "127.0.0.1"
+	}
+	if net.ParseIP(c.ListenHost) == nil {
+		return fmt.Errorf("LISTEN_HOST 必须是 IP 地址，当前为 %q", c.ListenHost)
 	}
 	if err := requireAbsoluteHTTPURL("PUBLIC_BASE_URL", c.PublicBaseURL); err != nil {
 		return err

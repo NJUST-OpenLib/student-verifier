@@ -87,3 +87,12 @@ func TestCORSAllowedOriginsFallback(t *testing.T) {
 		t.Fatalf("CORSAllowedOrigins = %v，期望 %v", got, want)
 	}
 }
+
+func TestListenAddrDefaultsToLoopback(t *testing.T) {
+	if got := (&Config{Port: 5505}).ListenAddr(); got != "127.0.0.1:5505" {
+		t.Fatalf("未配置 LISTEN_HOST 时应监听回环地址，实际 %q", got)
+	}
+	if got := (&Config{Port: 8080, ListenHost: "0.0.0.0"}).ListenAddr(); got != "0.0.0.0:8080" {
+		t.Fatalf("显式配置 LISTEN_HOST 未生效，实际 %q", got)
+	}
+}

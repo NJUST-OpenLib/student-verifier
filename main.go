@@ -47,6 +47,7 @@ func run() error {
 		"env", cfg.AppEnv,
 		"env_file", cfg.EnvFile,
 		"port", cfg.Port,
+		"listen_host", cfg.ListenHost,
 		"sqlite_path", cfg.SQLitePath,
 	)
 	if cfg.EphemeralSecret {
@@ -102,7 +103,7 @@ func run() error {
 	})
 
 	server := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Addr:              cfg.ListenAddr(),
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
