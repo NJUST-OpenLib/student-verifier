@@ -22,6 +22,7 @@ web/index.html              Vue 3 单页前端，经 go:embed 内嵌进二进制
 web/embed.go                静态资源内嵌入口
 deploy/                     systemd 单元、Caddyfile 示例与部署说明
 docs/API.md                 接口文档，含字段表、示例与错误码
+docs/STATUS_AND_DEPLOYMENT.md  系统建设现状、接入可行性与服务端部署说明
 docs/ROADMAP.md             用户中心改造与身份接入计划
 docs/THIRD_PARTY_INTEGRATION.md  第三方应用 OIDC 接入规范
 docs/DEPLOYMENT_CHECKLIST.md     上线部署清单

@@ -130,6 +130,7 @@ CGO_ENABLED=0 go build -trimpath \
 | `APP_ENV` | `production` | 运行环境。设为 production 时 `SESSION_SECRET` 为必填项，缺失将拒绝启动 |
 | `PORT` | `8080` | HTTP 监听端口，仅绑定本机回环地址由 Caddy 访问 |
 | `PUBLIC_BASE_URL` | `https://accounts.example.com` | 对外访问基地址，必须与 Caddyfile 中的站点域名一致，含协议 |
+| `ALLOWED_ORIGINS` | `https://course.njust.store` | 可选。浏览器跨域允许来源，逗号分隔，只写 `scheme://host[:port]`；不填时只放行 `PUBLIC_BASE_URL` 自身，该值总会被自动补入。不接受路径与通配符 |
 | `SQLITE_PATH` | `/var/lib/student-verifier/student_verifier.db` | SQLite 文件绝对路径，同目录会产生 `-wal` 与 `-shm` 文件 |
 | `LOG_LEVEL` | `info` | 日志级别，可选 debug、info、warn、error |
 | `SESSION_SECRET` | `openssl rand -hex 32` 的输出 | 会话令牌签名密钥，不少于 32 字节的随机字符串，生成命令为 `openssl rand -hex 32` |
@@ -147,6 +148,7 @@ CGO_ENABLED=0 go build -trimpath \
 APP_ENV=production
 PORT=8080
 PUBLIC_BASE_URL=https://accounts.example.com
+ALLOWED_ORIGINS=https://course.njust.store
 SQLITE_PATH=/var/lib/student-verifier/student_verifier.db
 LOG_LEVEL=info
 SESSION_SECRET=替换为 openssl rand -hex 32 的输出
