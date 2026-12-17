@@ -89,7 +89,7 @@ Go 1.26.0（本机为 windows/386）、Gin、modernc.org/sqlite（纯 Go 驱动�
 
 第一层为引导配置，启动时读取一次，来源为工作目录 `.env` 或 `env/.env`，字段如下：
 
-`APP_ENV`、`PORT`、`PUBLIC_BASE_URL`、`ALLOWED_ORIGINS`、`SQLITE_PATH`、`LOG_LEVEL`、`SESSION_SECRET`、`ADMIN_STUDENT_IDS`、`CASDOOR_ENDPOINT`、`CASDOOR_CLIENT_ID`、`CASDOOR_CLIENT_SECRET`、`CASDOOR_ORGANIZATION_NAME`、`CASDOOR_APPLICATION_NAME`、`CASDOOR_CERTIFICATE`；以及作为运行期配置初始值的 `SCHOOL_AUTH_BASE_URL`、`ALLOWED_SCHOOL_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`。
+`APP_ENV`、`PORT`、`LISTEN_HOST`、`PUBLIC_BASE_URL`、`ALLOWED_ORIGINS`、`SQLITE_PATH`、`LOG_LEVEL`、`SESSION_SECRET`、`ADMIN_STUDENT_IDS`、`CASDOOR_ENDPOINT`、`CASDOOR_CLIENT_ID`、`CASDOOR_CLIENT_SECRET`、`CASDOOR_ORGANIZATION_NAME`、`CASDOOR_APPLICATION_NAME`、`CASDOOR_CERTIFICATE`；以及作为运行期配置初始值的 `SCHOOL_AUTH_BASE_URL`、`ALLOWED_SCHOOL_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`。
 
 `ALLOWED_ORIGINS` 为逗号分隔的浏览器来源列表，只写 `scheme://host[:port]`，不接受路径与通配符；不配置时只放行 `PUBLIC_BASE_URL` 自身，`PUBLIC_BASE_URL` 总会被自动补入。
 
@@ -344,6 +344,7 @@ install -o root -g student-verifier -m 0640 /dev/null /etc/student-verifier/env
 ```bash
 APP_ENV=production
 PORT=8080
+LISTEN_HOST=127.0.0.1
 PUBLIC_BASE_URL=https://verify.njust.store
 ALLOWED_ORIGINS=https://course.njust.store
 SQLITE_PATH=/var/lib/student-verifier/student_verifier.db
@@ -473,4 +474,5 @@ curl -s -X POST http://127.0.0.1:18977/api/auth/campus-login \
 3. 运行：systemd 单元 `student-verifier.service`，已 `enable` 并常驻；环境文件 `/etc/student-verifier/env`（`APP_ENV=production`、`PUBLIC_BASE_URL=https://verify.njust.store`、`ALLOWED_ORIGINS=https://course.njust.store`、`PORT=5505`、`SQLITE_PATH=/var/lib/student-verifier/student_verifier.db`、`SESSION_SECRET` 新生成，其余 Casdoor 与 SMTP 字段沿用本机 `env/.env`）。端口取 5505 是为与 AcePanel 站点已配置的反向代理目标一致。
 4. 反向代理：AcePanel 站点 `verify_njust_store`，Let's Encrypt 证书，`/` 反代到 `http://127.0.0.1:5505`（`proxy_buffering off`）。
 5. 验证：`https://verify.njust.store/healthz` 返回 200 与版本 0.5.0；首页 200（63423 字节）；带 `Origin: https://course.njust.store` 的预检返回 204 且带 `Access-Control-Allow-Origin` 与 `Vary: Origin`，未登记来源不带允许头。
+7. 2026-12-18 补丁：进程改为默认只监听 `127.0.0.1`（引导配置 `LISTEN_HOST`，默认 `127.0.0.1`），环境文件显式写入 `LISTEN_HOST=127.0.0.1` 后重启，`ss` 显示只监听 `127.0.0.1:5505`，公网仍经 nginx 正常访问。
 6. 待补：环境文件里 `ADMIN_STUDENT_IDS` 为空（本机 `env/.env` 未填），需要管理员账号时补上学号并重启；Casdoor 后台 `app_course` 仍需按 5.2 节配置。

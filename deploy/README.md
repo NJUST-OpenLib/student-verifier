@@ -128,7 +128,8 @@ CGO_ENABLED=0 go build -trimpath \
 | 字段 | 示例值 | 说明 |
 | --- | --- | --- |
 | `APP_ENV` | `production` | 运行环境。设为 production 时 `SESSION_SECRET` 为必填项，缺失将拒绝启动 |
-| `PORT` | `8080` | HTTP 监听端口，仅绑定本机回环地址由 Caddy 访问 |
+| `PORT` | `8080` | HTTP 监听端口，默认只绑定本机回环地址，由反向代理访问 |
+| `LISTEN_HOST` | `127.0.0.1` | 可选。HTTP 监听地址，默认 `127.0.0.1`；只接受 IP 字面量。仅在需要监听其它网卡时才修改，通常不要改 |
 | `PUBLIC_BASE_URL` | `https://accounts.example.com` | 对外访问基地址，必须与 Caddyfile 中的站点域名一致，含协议 |
 | `ALLOWED_ORIGINS` | `https://course.njust.store` | 可选。浏览器跨域允许来源，逗号分隔，只写 `scheme://host[:port]`；不填时只放行 `PUBLIC_BASE_URL` 自身，该值总会被自动补入。不接受路径与通配符 |
 | `SQLITE_PATH` | `/var/lib/student-verifier/student_verifier.db` | SQLite 文件绝对路径，同目录会产生 `-wal` 与 `-shm` 文件 |
@@ -147,6 +148,7 @@ CGO_ENABLED=0 go build -trimpath \
 ```bash
 APP_ENV=production
 PORT=8080
+LISTEN_HOST=127.0.0.1
 PUBLIC_BASE_URL=https://accounts.example.com
 ALLOWED_ORIGINS=https://course.njust.store
 SQLITE_PATH=/var/lib/student-verifier/student_verifier.db
