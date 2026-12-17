@@ -15,7 +15,7 @@
 
 ## 2. Casdoor 用户中心
 
-- [ ] 应用开启 JWT-Custom，把 `Tag` 与 `Properties` 加入令牌载荷
+- [ ] 令牌格式保持 `JWT`（Casdoor 的 JWT 带全部用户字段，含 `tag` 与 `properties`）；若改用 `JWT-Custom`，须在 Token fields 显式加入 Tag 与 Properties，并以解码后的令牌能读到这两项为准
 - [ ] 应用允许 Authorization Code + PKCE 授权（供梨课程客户端取官方令牌）
 - [ ] 关闭 password grant 与 impersonation，组织不设置 Master Password
 - [ ] 账号中心应用具备用户读写权限（建号、回写 Tag/Properties、设密、改昵称）

@@ -77,7 +77,7 @@ Authorization: Bearer <access_token>
 
 ## 4. Claims 结构
 
-Casdoor 应用开启 JWT-Custom，把 `Tag` 与 `Properties` 加入令牌载荷：
+Casdoor 应用令牌格式保持 `JWT`（或改用 `JWT-Custom` 并在 Token fields 显式加入 `Tag` 与 `Properties`），确保令牌载荷里有 `tag` 与 `properties`：
 
 ```json
 {

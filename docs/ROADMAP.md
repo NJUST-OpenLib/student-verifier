@@ -114,7 +114,7 @@
 
 ## 6. 上线前置
 
-1. Casdoor 应用开启 JWT-Custom，把 `Tag` 与 `Properties` 加入令牌载荷。
+1. Casdoor 应用令牌格式保持 `JWT`（或改用 `JWT-Custom` 并在 Token fields 显式加入 `Tag` 与 `Properties`），确保令牌载荷里有 `tag` 与 `properties.student_id`。
 2. 配置 `PUBLIC_BASE_URL=https://verify.njust.store` 与 Casdoor 回调地址。
 3. 梨课程客户端接入 OAuth2 Authorization Code + PKCE，回调地址在用户中心应用登记。
 4. 第三方应用在 Casdoor 注册，拿到 `Client ID` / `Client Secret`。

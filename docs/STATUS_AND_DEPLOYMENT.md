@@ -184,7 +184,7 @@ Go 1.26.0（本机为 windows/386）、Gin、modernc.org/sqlite（纯 Go 驱动�
 
 **阻塞项 3：Casdoor 后台配置。**
 
-`app_course` 需要完成：登记 Redirect URLs `https://course.njust.store/` 与 `likecheng://oauth/account`，允许 Authorization Code，开启 PKCE（S256），开启 JWT-Custom 把 `Tag` 与 `Properties` 写入令牌，关闭 password grant 与 impersonation。账号中心应用还需要用户读写权限，供本服务建号与回写。
+「梨课程」应用（2026-12-18 新建，Casdoor Client ID 为 `c42fd7e2a1dca9af833a`，客户端常量 `defaultClientId` 已同步）需要完成：登记 Redirect URLs `https://course.njust.store/` 与 `likecheng://oauth/account`；授权类型只勾 Authorization Code 与 Refresh Token，关闭 Password、Implicit、Client Credentials；PKCE 无需后台开关，Casdoor 按授权请求里的 `code_challenge(S256)` 与换票时的 `code_verifier` 自动支持；令牌格式保持 `JWT`（会带上全部用户字段，含 `tag` 与 `properties`），若改用 `JWT-Custom` 须在 Token fields 显式加入 Tag 与 Properties。账号中心应用还需要用户读写权限，供本服务建号与回写。
 
 ### 5.3 非阻塞差异
 
@@ -417,7 +417,7 @@ curl -s -X PUT https://verify.njust.store/api/admin/settings \
 
 1. 服务端多来源跨域：2026-12-17 已实现并补测试。部署时在环境文件补 `ALLOWED_ORIGINS=https://course.njust.store`。
 2. 客户端 `service` 常量已于 2026-12-17 改为 `https://ehall2.njust.edu.cn/login`，服务端 `cas.allowed_hosts` 保持原值即可，不需要改动。
-3. Casdoor 后台：`app_course` 登记两个 Redirect URL，开启 Authorization Code 与 PKCE（S256），开启 JWT-Custom，关闭 password grant 与 impersonation；给账号中心应用用户读写权限。
+3. Casdoor 后台：「梨课程」应用（Client ID `c42fd7e2a1dca9af833a`）登记两个 Redirect URL，授权类型只留 Authorization Code 与 Refresh Token，令牌格式保持 `JWT` 并按解码结果确认含 `tag` 与 `properties.student_id`；关闭 password grant 与 impersonation；给账号中心应用用户读写权限。
 4. 服务端部署：按第 7 节交叉编译、准备环境文件、安装 systemd 单元与 Caddy 配置、启动并验证 `/healthz` 与首页。
 5. 端到端验证：真实学校账号登录后建号；确认用户中心出现对应账号且 `Tag` 为 `verified_student`、`properties.student_id` 正确；在梨课程客户端站点内设置独立密码；用该密码在用户中心登录一次。
 6. 补齐项（不阻塞上线）：`pending` 档案响应补 `wechatBound` 与 `qqBound`；原生端回调承接与 scheme 注册。
