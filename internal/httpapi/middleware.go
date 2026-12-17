@@ -69,15 +69,31 @@ func securityHeaders() gin.HandlerFunc {
 	}
 }
 
-func corsMiddleware(allowedOrigin string) gin.HandlerFunc {
+// corsMiddleware 按来源白名单回显跨域响应头。
+//
+// 只有命中允许列表的 Origin 才会拿到 Access-Control-Allow-* 头；不在列表里的
+// 来源浏览器侧读不到响应。浏览器发来的 Origin 不带路径，因此比较时统一去掉
+// 末尾斜杠并转小写，响应头里回显浏览器实际发来的那个值。
+func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
+	allowed := make(map[string]struct{}, len(allowedOrigins))
+	for _, origin := range allowedOrigins {
+		normalized := strings.ToLower(strings.TrimRight(strings.TrimSpace(origin), "/"))
+		if normalized != "" {
+			allowed[normalized] = struct{}{}
+		}
+	}
 	return func(c *gin.Context) {
-		origin := strings.TrimRight(c.GetHeader("Origin"), "/")
-		if origin != "" && allowedOrigin != "" && origin == strings.TrimRight(allowedOrigin, "/") {
-			c.Header("Access-Control-Allow-Origin", origin)
-			c.Header("Vary", "Origin")
-			c.Header("Access-Control-Allow-Credentials", "true")
-			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id")
-			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		c.Header("Vary", "Origin")
+		requestOrigin := strings.TrimSpace(c.GetHeader("Origin"))
+		if requestOrigin != "" {
+			normalized := strings.ToLower(strings.TrimRight(requestOrigin, "/"))
+			if _, ok := allowed[normalized]; ok {
+				c.Header("Access-Control-Allow-Origin", requestOrigin)
+				c.Header("Access-Control-Allow-Credentials", "true")
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id")
+				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				c.Header("Access-Control-Max-Age", "600")
+			}
 		}
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

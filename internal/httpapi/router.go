@@ -62,7 +62,7 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 		recoveryMiddleware(deps.Logger),
 		handlers.requestLogger(),
 		securityHeaders(),
-		corsMiddleware(deps.Config.PublicBaseURL),
+		corsMiddleware(deps.Config.CORSAllowedOrigins()),
 	)
 
 	engine.GET("/healthz", handlers.healthz(deps.Version))

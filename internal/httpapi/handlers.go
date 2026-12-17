@@ -239,6 +239,9 @@ func (h *Handlers) profile(c *gin.Context) {
 	casdoorUser := c.GetString(contextCasdoorUser)
 
 	if c.GetString(contextRole) == auth.RolePending || studentID == "" {
+		// 待补认证账号也可能已绑定微信 / QQ：两个键要与正式档案保持同一组，
+		// 徽标才能如实展示，客户端也不必对缺键做特判。
+		snapshot := h.accountSnapshot(c, casdoorUser)
 		respondOK(c, map[string]any{
 			"pending":     true,
 			"student":     nil,
@@ -247,6 +250,8 @@ func (h *Handlers) profile(c *gin.Context) {
 			"bindings": map[string]bool{
 				"schoolBound": false,
 				"emailBound":  false,
+				"wechatBound": snapshot != nil && snapshot.WeChat != "",
+				"qqBound":     snapshot != nil && snapshot.QQ != "",
 			},
 		})
 		return

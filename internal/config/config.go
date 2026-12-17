@@ -56,6 +56,10 @@ type Config struct {
 	Casdoor         Casdoor
 	Seed            SettingsSeed
 	EnvFile         string
+
+	// AllowedOrigins 是浏览器跨域访问时允许的 Origin 列表（scheme://host[:port]）。
+	// 未配置时仅允许 PublicBaseURL 自身；PublicBaseURL 总是会被补进列表。
+	AllowedOrigins []string
 }
 
 // Load 读取 .env 并校验引导配置。
@@ -101,6 +105,7 @@ func Load() (*Config, error) {
 			SMTPFrom:     env("SMTP_FROM", ""),
 		},
 		AdminStudentIDs: splitList(env("ADMIN_STUDENT_IDS", "")),
+		AllowedOrigins:  splitList(env("ALLOWED_ORIGINS", "")),
 	}
 
 	if cfg.SessionSecret == "" {
@@ -155,7 +160,75 @@ func (c *Config) validate() error {
 	if c.Seed.SMTPPort < 1 || c.Seed.SMTPPort > 65535 {
 		return fmt.Errorf("SMTP_PORT 取值非法: %d", c.Seed.SMTPPort)
 	}
+	return c.normalizeOrigins()
+}
+
+// normalizeOrigins 规范化跨域允许来源并补齐 PublicBaseURL。
+//
+// 允许来源只写 scheme://host[:port]，不接受路径、查询串与通配符：浏览器发出的
+// Origin 头从不带路径，写路径只会让人误以为能按页面粒度放行。
+func (c *Config) normalizeOrigins() error {
+	base, err := normalizeOrigin(c.PublicBaseURL)
+	if err != nil {
+		return fmt.Errorf("PUBLIC_BASE_URL 无法作为跨域来源: %w", err)
+	}
+	seen := make(map[string]struct{}, len(c.AllowedOrigins)+1)
+	result := make([]string, 0, len(c.AllowedOrigins)+1)
+	for _, raw := range c.AllowedOrigins {
+		origin, err := normalizeOrigin(raw)
+		if err != nil {
+			return fmt.Errorf("ALLOWED_ORIGINS 中 %q 非法: %w", raw, err)
+		}
+		if _, exists := seen[origin]; exists {
+			continue
+		}
+		seen[origin] = struct{}{}
+		result = append(result, origin)
+	}
+	if _, exists := seen[base]; !exists {
+		result = append(result, base)
+	}
+	c.AllowedOrigins = result
 	return nil
+}
+
+// CORSAllowedOrigins 返回实际用于校验的跨域来源列表。
+//
+// 直接构造 Config 而未经 Load 的调用方（例如单元测试）也能拿到至少包含
+// PublicBaseURL 的列表，不会因为漏填 AllowedOrigins 而把同源访问也拒掉。
+func (c *Config) CORSAllowedOrigins() []string {
+	if len(c.AllowedOrigins) > 0 {
+		return c.AllowedOrigins
+	}
+	base, err := normalizeOrigin(c.PublicBaseURL)
+	if err != nil {
+		return nil
+	}
+	return []string{base}
+}
+
+func normalizeOrigin(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("不能为空")
+	}
+	if strings.Contains(trimmed, "*") {
+		return "", errors.New("不允许使用通配符")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("解析失败: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("必须是 http 或 https 地址")
+	}
+	if parsed.Host == "" {
+		return "", errors.New("缺少主机名")
+	}
+	if parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("只允许 scheme://host[:port]，不能带路径、查询串或片段")
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host), nil
 }
 
 func requireAbsoluteHTTPURL(name, raw string) error {
