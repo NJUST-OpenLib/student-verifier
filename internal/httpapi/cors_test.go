@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -82,6 +83,14 @@ func TestCORSPreflightForWhitelistedOrigin(t *testing.T) {
 	}
 	if got := recorder.Header().Get("Access-Control-Allow-Headers"); got == "" {
 		t.Fatal("预检缺少 Access-Control-Allow-Headers")
+	} else {
+		// 客户端在校园直登时跨域携带官方访问令牌，允许列表必须覆盖该请求头。
+		lowered := strings.ToLower(got)
+		for _, required := range []string{"authorization", "content-type", "x-usercenter-token"} {
+			if !strings.Contains(lowered, required) {
+				t.Fatalf("Access-Control-Allow-Headers 缺少 %s: %q", required, got)
+			}
+		}
 	}
 	if got := recorder.Header().Get("Access-Control-Allow-Methods"); got == "" {
 		t.Fatal("预检缺少 Access-Control-Allow-Methods")
