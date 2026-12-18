@@ -42,23 +42,40 @@ type fakeIdentity struct {
 	qq           map[string]string
 	deleted      map[string]bool
 	upgrades     []string
-	profileErr   error
-	fail         bool
+	// userCenterTokens 把官方访问令牌映射到其标识的账号，供 X-UserCenter-Token 用例。
+	userCenterTokens map[string]*identity.Account
+	profileErr       error
+	fail             bool
 }
 
 func newFakeIdentity() *fakeIdentity {
 	return &fakeIdentity{
-		users:        make(map[string]identity.Student),
-		passwords:    make(map[string]string),
-		marked:       make(map[string]string),
-		markSource:   make(map[string]string),
-		accounts:     make(map[string]string),
-		displayNames: make(map[string]string),
-		customPwd:    make(map[string]bool),
-		wechat:       make(map[string]string),
-		qq:           make(map[string]string),
-		deleted:      make(map[string]bool),
+		users:            make(map[string]identity.Student),
+		passwords:        make(map[string]string),
+		marked:           make(map[string]string),
+		markSource:       make(map[string]string),
+		accounts:         make(map[string]string),
+		displayNames:     make(map[string]string),
+		customPwd:        make(map[string]bool),
+		wechat:           make(map[string]string),
+		qq:               make(map[string]string),
+		deleted:          make(map[string]bool),
+		userCenterTokens: make(map[string]*identity.Account),
 	}
+}
+
+// VerifyUserCenterToken 模拟校验用户中心官方访问令牌并返回其账号。
+func (f *fakeIdentity) VerifyUserCenterToken(_ context.Context, rawToken string) (*identity.Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return nil, errors.New("上游不可用")
+	}
+	account, ok := f.userCenterTokens[rawToken]
+	if !ok || account == nil {
+		return nil, errors.New("用户中心令牌验签失败")
+	}
+	return account, nil
 }
 
 // accountID 返回测试账号的稳定 uid（模拟 Casdoor 内部用户 Id）。
@@ -418,6 +435,35 @@ func call(t *testing.T, router *gin.Engine, method, path string, body any, token
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	var parsed apiResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("解析响应失败: %v，响应体: %s", err, recorder.Body.String())
+	}
+	return recorder.Code, parsed
+}
+
+// callWithHeaders 发送可自定义请求头的请求，供 X-UserCenter-Token 等用例使用。
+func callWithHeaders(t *testing.T, router *gin.Engine, method, path string, body any, headers map[string]string) (int, apiResponse) {
+	t.Helper()
+
+	var reader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("序列化请求体失败: %v", err)
+		}
+		reader = bytes.NewReader(payload)
+	}
+	request := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	for key, value := range headers {
+		request.Header.Set(key, value)
+	}
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 

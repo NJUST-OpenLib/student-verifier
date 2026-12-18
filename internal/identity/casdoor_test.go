@@ -2,15 +2,22 @@ package identity
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
+	"github.com/golang-jwt/jwt/v4"
 )
 
 // fakeCasdoor 模拟账号中心的管理接口，只实现被测方法用到的三个动作。
@@ -393,5 +400,100 @@ func TestRecordStudentUpgradeUpdatesProperties(t *testing.T) {
 	}
 	if got["uid"] != "uid-1" || got["has_custom_password"] != "true" {
 		t.Fatalf("其他属性应保留: %+v", got)
+	}
+}
+
+// 验签用户中心官方 access_token：接受 RS256、iss 一致且未过期的令牌；
+// 其余算法、签发者、有效期与令牌类型的异常一律拒绝。
+func TestVerifyUserCenterToken(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("生成测试 RSA 密钥失败: %v", err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("编码测试公钥失败: %v", err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	provider := &CasdoorProvider{
+		certificate: string(pubPEM),
+		endpoint:    "https://auth2.njust.store",
+	}
+
+	baseClaims := func() jwt.MapClaims {
+		now := time.Now()
+		return jwt.MapClaims{
+			"id":   "uid-wechat_abc",
+			"name": "wechat_abc",
+			"iss":  "https://auth2.njust.store",
+			"sub":  "uid-wechat_abc",
+			"iat":  now.Unix(),
+			"nbf":  now.Add(-time.Minute).Unix(),
+			"exp":  now.Add(time.Hour).Unix(),
+		}
+	}
+	sign := func(method jwt.SigningMethod, keyObj any, claims jwt.MapClaims) string {
+		t.Helper()
+		signed, signErr := jwt.NewWithClaims(method, claims).SignedString(keyObj)
+		if signErr != nil {
+			t.Fatalf("签发测试令牌失败: %v", signErr)
+		}
+		return signed
+	}
+
+	valid := sign(jwt.SigningMethodRS256, key, baseClaims())
+	account, err := provider.VerifyUserCenterToken(context.Background(), valid)
+	if err != nil {
+		t.Fatalf("合法令牌应通过校验: %v", err)
+	}
+	if account.ID != "uid-wechat_abc" || account.Name != "wechat_abc" {
+		t.Fatalf("解析出的账号错误: %+v", account)
+	}
+
+	// iss 末尾带斜杠按同一签发者处理。
+	trailing := baseClaims()
+	trailing["iss"] = "https://auth2.njust.store/"
+	if _, err := provider.VerifyUserCenterToken(context.Background(), sign(jwt.SigningMethodRS256, key, trailing)); err != nil {
+		t.Fatalf("带尾斜杠的 iss 应通过: %v", err)
+	}
+
+	cases := map[string]string{}
+	wrongIssuer := baseClaims()
+	wrongIssuer["iss"] = "https://evil.example.com"
+	cases["签发者不匹配"] = sign(jwt.SigningMethodRS256, key, wrongIssuer)
+
+	expired := baseClaims()
+	expired["exp"] = time.Now().Add(-time.Hour).Unix()
+	expired["iat"] = time.Now().Add(-2 * time.Hour).Unix()
+	expired["nbf"] = time.Now().Add(-2 * time.Hour).Unix()
+	cases["已过期"] = sign(jwt.SigningMethodRS256, key, expired)
+
+	missingExp := baseClaims()
+	delete(missingExp, "exp")
+	cases["缺少 exp"] = sign(jwt.SigningMethodRS256, key, missingExp)
+
+	missingID := baseClaims()
+	delete(missingID, "id")
+	cases["缺少账号 Id"] = sign(jwt.SigningMethodRS256, key, missingID)
+
+	refresh := baseClaims()
+	refresh["tokenType"] = "refresh-token"
+	cases["刷新令牌"] = sign(jwt.SigningMethodRS256, key, refresh)
+
+	cases["非 RS256 算法"] = sign(jwt.SigningMethodRS512, key, baseClaims())
+	cases["HS256 算法"] = sign(jwt.SigningMethodHS256, []byte("shared-secret"), baseClaims())
+
+	tampered := valid[:len(valid)-2] + "aa"
+	if tampered == valid {
+		tampered = valid[:len(valid)-2] + "bb"
+	}
+	cases["签名被篡改"] = tampered
+
+	for name, token := range cases {
+		if _, err := provider.VerifyUserCenterToken(context.Background(), token); err == nil {
+			t.Fatalf("%s 的令牌应被拒绝", name)
+		} else if errors.Is(err, nil) {
+			t.Fatalf("%s 的错误不应为空", name)
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/njust-store/student-verifier/internal/auth"
+	"github.com/njust-store/student-verifier/internal/identity"
 	"github.com/njust-store/student-verifier/internal/store"
 )
 
@@ -310,5 +311,160 @@ func TestSessionTokenCarriesUIDAndScope(t *testing.T) {
 	}
 	if fullClaims.Subject != fullClaims.UID {
 		t.Fatalf("sub 应等于 uid: sub=%q uid=%q", fullClaims.Subject, fullClaims.UID)
+	}
+}
+
+const serviceURL = "https://bkjw.njust.edu.cn/index"
+
+// 携带 X-UserCenter-Token 的校园直登：学号空闲时绑定到官方令牌对应的账号，
+// 不得再按学号新建账号。
+func TestCampusLoginUserCenterTokenBindsFreshStudent(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	env.identity.wechat["wechat_abc"] = "openid-new"
+	env.identity.userCenterTokens["uc-wechat-abc"] = &identity.Account{
+		ID: "uid-wechat_abc", Name: "wechat_abc", WeChat: "openid-new",
+	}
+
+	status, response := callWithHeaders(t, env.router, http.MethodPost, "/api/auth/campus-login",
+		map[string]string{"ticket": "ST-student", "service": serviceURL},
+		map[string]string{"X-UserCenter-Token": "uc-wechat-abc"})
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("携带官方令牌的校园直登应成功: %d %+v", status, response.Error)
+	}
+	data := decodeData(t, response)
+	token, _ := data["token"].(string)
+	claims, err := env.issuer.Parse(token)
+	if err != nil {
+		t.Fatalf("解析登录令牌失败: %v", err)
+	}
+	if claims.UID != "uid-wechat_abc" || claims.StudentID != "2026000002" {
+		t.Fatalf("应绑定到官方令牌账号 uid: uid=%q sid=%q", claims.UID, claims.StudentID)
+	}
+	if _, exists := env.identity.users["2026000002"]; exists {
+		t.Fatal("按学号新建了第二个账号")
+	}
+	if len(env.identity.users) != 1 {
+		t.Fatalf("账号中心应只有 1 个账号，实际 %v", env.identity.users)
+	}
+	profile, err := env.store.GetProfile(ctx, "2026000002")
+	if err != nil {
+		t.Fatalf("读取档案失败: %v", err)
+	}
+	if profile.UID != "uid-wechat_abc" || profile.CasdoorUser != "wechat_abc" || !profile.IsPrimary {
+		t.Fatalf("档案未绑定到官方令牌账号: %+v", profile)
+	}
+	active, _ := env.store.CountUsersByStatus(ctx, store.UserStatusActive)
+	if active != 1 {
+		t.Fatalf("应有 1 个 active 账号，实际 %d", active)
+	}
+}
+
+// 携带 X-UserCenter-Token 的校园直登：学号属于已有账号时，把官方令牌账号并入原 uid。
+func TestCampusLoginUserCenterTokenMergesIntoExistingStudent(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	login(t, env.router, "ST-good")
+	env.identity.wechat["wechat_new"] = "openid-new"
+	env.identity.userCenterTokens["uc-wechat-new"] = &identity.Account{
+		ID: "uid-wechat_new", Name: "wechat_new", WeChat: "openid-new",
+	}
+
+	status, response := callWithHeaders(t, env.router, http.MethodPost, "/api/auth/campus-login",
+		map[string]string{"ticket": "ST-good-verify", "service": serviceURL},
+		map[string]string{"X-UserCenter-Token": "uc-wechat-new"})
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("携带官方令牌的归并登录失败: %d %+v", status, response.Error)
+	}
+	data := decodeData(t, response)
+	claims, err := env.issuer.Parse(data["token"].(string))
+	if err != nil {
+		t.Fatalf("解析合并后的令牌失败: %v", err)
+	}
+	if claims.UID != "uid-2026000001" || claims.StudentID != "2026000001" {
+		t.Fatalf("应合并回原 uid: uid=%q sid=%q", claims.UID, claims.StudentID)
+	}
+	tempUser, err := env.store.GetUser(ctx, "uid-wechat_new")
+	if err != nil {
+		t.Fatalf("临时账号记录应保留: %v", err)
+	}
+	if tempUser.Status != store.UserStatusMerged || tempUser.MergedInto != "uid-2026000001" {
+		t.Fatalf("临时账号应标 merged: %+v", tempUser)
+	}
+	if !env.identity.deleted["wechat_new"] || env.identity.wechat["wechat_new"] != "" {
+		t.Fatal("临时账号及其社交绑定应清理")
+	}
+	if env.identity.wechat["2026000001"] != "openid-new" {
+		t.Fatalf("微信绑定应并入原账号: %q", env.identity.wechat["2026000001"])
+	}
+	if env.identity.markOf("2026000001") != "2026000001" {
+		t.Fatalf("原账号应刷新核验标记: %q", env.identity.markOf("2026000001"))
+	}
+	audits, err := env.store.IdentityAuditsByStudent(ctx, "2026000001", 10)
+	if err != nil || len(audits) == 0 || audits[0].Action != store.IdentityActionMerge {
+		t.Fatalf("应写入合并审计: %v %+v", err, audits)
+	}
+	active, _ := env.store.CountUsersByStatus(ctx, store.UserStatusActive)
+	merged, _ := env.store.CountUsersByStatus(ctx, store.UserStatusMerged)
+	if active != 1 || merged != 1 {
+		t.Fatalf("账号状态统计错误: active=%d merged=%d", active, merged)
+	}
+}
+
+// 同时带本地待补认证令牌与官方令牌时，以本地令牌为准。
+func TestCampusLoginPrefersPendingBearerOverUserCenterToken(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	pendingToken := pendingSession(t, env, "wechat_abc")
+	env.identity.wechat["other_user"] = "openid-other"
+	env.identity.userCenterTokens["uc-other"] = &identity.Account{
+		ID: "uid-other_user", Name: "other_user", WeChat: "openid-other",
+	}
+
+	status, response := callWithHeaders(t, env.router, http.MethodPost, "/api/auth/campus-login",
+		map[string]string{"ticket": "ST-student", "service": serviceURL},
+		map[string]string{
+			"Authorization":      "Bearer " + pendingToken,
+			"X-UserCenter-Token": "uc-other",
+		})
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("同时携带两种令牌的登录失败: %d %+v", status, response.Error)
+	}
+	profile, err := env.store.GetProfile(ctx, "2026000002")
+	if err != nil {
+		t.Fatalf("读取档案失败: %v", err)
+	}
+	if profile.UID != "uid-wechat_abc" || profile.CasdoorUser != "wechat_abc" {
+		t.Fatalf("应以本地待补令牌账号为准，实际: %+v", profile)
+	}
+	if env.identity.deleted["other_user"] {
+		t.Fatal("官方令牌对应的账号不应被合并或删除")
+	}
+	if _, err := env.store.GetUser(ctx, "uid-other_user"); err == nil {
+		t.Fatal("官方令牌对应的账号不应在本库建档")
+	}
+}
+
+// 官方令牌无效时返回 401，不创建任何账号或档案。
+func TestCampusLoginRejectsInvalidUserCenterToken(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	status, response := callWithHeaders(t, env.router, http.MethodPost, "/api/auth/campus-login",
+		map[string]string{"ticket": "ST-good", "service": serviceURL},
+		map[string]string{"X-UserCenter-Token": "bad-token"})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("无效官方令牌应返回 401，实际 %d", status)
+	}
+	if response.Error == nil || response.Error.Code != codeUnauthorized {
+		t.Fatalf("错误码应为 unauthorized: %+v", response.Error)
+	}
+	if _, err := env.store.GetProfile(ctx, "2026000001"); err == nil {
+		t.Fatal("无效官方令牌不应创建档案")
+	}
+	if count, _ := env.store.CountUsersByStatus(ctx, store.UserStatusActive); count != 0 {
+		t.Fatalf("无效官方令牌不应创建账号: %d", count)
 	}
 }
