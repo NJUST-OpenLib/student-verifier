@@ -92,7 +92,9 @@ func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 			if _, ok := allowed[normalized]; ok {
 				c.Header("Access-Control-Allow-Origin", requestOrigin)
 				c.Header("Access-Control-Allow-Credentials", "true")
-				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id")
+				// X-UserCenter-Token 由浏览器端校园直登跨域携带，必须在允许列表里，
+				// 否则预检失败，浏览器会拦截带了官方访问令牌的 campus-login 请求。
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id, X-UserCenter-Token")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 				c.Header("Access-Control-Max-Age", "600")
 			}
