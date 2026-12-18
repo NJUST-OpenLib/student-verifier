@@ -40,6 +40,8 @@ type fakeIdentity struct {
 	customPwd    map[string]bool
 	wechat       map[string]string
 	qq           map[string]string
+	deleted      map[string]bool
+	upgrades     []string
 	profileErr   error
 	fail         bool
 }
@@ -55,7 +57,13 @@ func newFakeIdentity() *fakeIdentity {
 		customPwd:    make(map[string]bool),
 		wechat:       make(map[string]string),
 		qq:           make(map[string]string),
+		deleted:      make(map[string]bool),
 	}
+}
+
+// accountID 返回测试账号的稳定 uid（模拟 Casdoor 内部用户 Id）。
+func (f *fakeIdentity) accountID(casdoorUser string) string {
+	return "uid-" + casdoorUser
 }
 
 func (f *fakeIdentity) EnsureStudent(_ context.Context, student identity.Student) (bool, string, error) {
@@ -115,7 +123,12 @@ func (f *fakeIdentity) ExchangeCode(_ context.Context, code string) (*identity.A
 	if !exists {
 		return nil, errors.New("授权码无效")
 	}
-	return &identity.Account{Name: name}, nil
+	return &identity.Account{
+		ID:     f.accountID(name),
+		Name:   name,
+		WeChat: f.wechat[name],
+		QQ:     f.qq[name],
+	}, nil
 }
 
 func (f *fakeIdentity) markOf(casdoorUser string) string {
@@ -142,6 +155,7 @@ func (f *fakeIdentity) Profile(_ context.Context, casdoorUser string) (*identity
 		return nil, errors.New("上游不可用")
 	}
 	return &identity.Account{
+		ID:          f.accountID(casdoorUser),
 		Name:        casdoorUser,
 		DisplayName: f.displayNames[casdoorUser],
 		AvatarURL:   "https://cdn.example.com/" + casdoorUser + ".png",
@@ -172,6 +186,61 @@ func (f *fakeIdentity) MarkCustomPassword(_ context.Context, casdoorUser string)
 		return errors.New("上游不可用")
 	}
 	f.customPwd[casdoorUser] = true
+	return nil
+}
+
+// DetachForMerge 清空临时账号的核验标记、社交绑定与自定义密码标记。
+func (f *fakeIdentity) DetachForMerge(_ context.Context, casdoorUser string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("上游不可用")
+	}
+	delete(f.marked, casdoorUser)
+	delete(f.markSource, casdoorUser)
+	delete(f.wechat, casdoorUser)
+	delete(f.qq, casdoorUser)
+	delete(f.customPwd, casdoorUser)
+	return nil
+}
+
+// AttachSocial 把社交绑定写到目标账号。
+func (f *fakeIdentity) AttachSocial(_ context.Context, casdoorUser, wechat, qq string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("上游不可用")
+	}
+	if wechat != "" {
+		f.wechat[casdoorUser] = wechat
+	}
+	if qq != "" {
+		f.qq[casdoorUser] = qq
+	}
+	return nil
+}
+
+// DeleteAccount 记录临时账号已被删除。
+func (f *fakeIdentity) DeleteAccount(_ context.Context, casdoorUser string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("上游不可用")
+	}
+	f.deleted[casdoorUser] = true
+	delete(f.users, casdoorUser)
+	delete(f.displayNames, casdoorUser)
+	return nil
+}
+
+// RecordStudentUpgrade 记录学号升级后的账号属性同步。
+func (f *fakeIdentity) RecordStudentUpgrade(_ context.Context, casdoorUser, newStudentID, oldStudentID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("上游不可用")
+	}
+	f.upgrades = append(f.upgrades, casdoorUser+":"+oldStudentID+">"+newStudentID)
 	return nil
 }
 
@@ -230,9 +299,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		ticket := r.URL.Query().Get("ticket")
 		w.Header().Set("Content-Type", "application/json")
 		switch ticket {
-		case "ST-good", "ST-good-second":
+		case "ST-good", "ST-good-second", "ST-good-verify":
 			io.WriteString(w, `{"serviceResponse":{"authenticationSuccess":{"user":"2026000001","attributes":{"cn":"张三"}}}}`)
-		case "ST-student":
+		case "ST-student", "ST-student-second":
 			io.WriteString(w, `{"serviceResponse":{"authenticationSuccess":{"user":"2026000002","attributes":{}}}}`)
 		default:
 			io.WriteString(w, `{"serviceResponse":{"authenticationFailure":{"code":"INVALID_TICKET","description":"expired"}}}`)
@@ -379,6 +448,25 @@ func login(t *testing.T, router *gin.Engine, ticket string) (string, map[string]
 	return token, data
 }
 
+// seedBinding 预置一条学号与账号中心账号的绑定（含 users、uid 与主档案）。
+func seedBinding(t *testing.T, env *testEnv, studentID, casdoorUser string) {
+	t.Helper()
+	ctx := context.Background()
+	uid := env.identity.accountID(casdoorUser)
+	if _, err := env.store.EnsureUserWithStatus(ctx, uid, casdoorUser, store.UserStatusActive); err != nil {
+		t.Fatalf("预置账号记录失败: %v", err)
+	}
+	if _, _, err := env.store.BindProfile(ctx, store.ProfileBinding{
+		StudentID:     studentID,
+		UID:           uid,
+		CasdoorUser:   casdoorUser,
+		Email:         studentID + "@njust.edu.cn",
+		EmailVerified: true,
+	}); err != nil {
+		t.Fatalf("预置账号绑定失败: %v", err)
+	}
+}
+
 func TestHealthz(t *testing.T) {
 	env := newTestEnv(t)
 
@@ -431,15 +519,7 @@ func TestCampusLoginReusesBoundCasdoorAccount(t *testing.T) {
 	ctx := context.Background()
 
 	const boundAccount = "user_qs38p7"
-	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
-		StudentID:     testAdminID,
-		CasdoorUser:   boundAccount,
-		SchoolAccount: testAdminID,
-		Email:         testAdminID + "@njust.edu.cn",
-		EmailVerified: true,
-	}); err != nil {
-		t.Fatalf("预置账号绑定失败: %v", err)
-	}
+	seedBinding(t, env, testAdminID, boundAccount)
 	// 账号中心侧该账号由微信注册时建立，已存在。
 	env.identity.users[boundAccount] = identity.Student{
 		StudentID:   testAdminID,

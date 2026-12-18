@@ -112,3 +112,80 @@ func TestNewIssuerRejectsShortSecret(t *testing.T) {
 		t.Fatal("过短的密钥应当被拒绝")
 	}
 }
+
+func TestIssuePendingSessionUsesBindOnlyScopeAndUID(t *testing.T) {
+	issuer := newTestIssuer(t)
+
+	token, _, err := issuer.IssueSession(Session{
+		UID:         "uid-wechat_abc",
+		CasdoorUser: "wechat_abc",
+		Role:        RolePending,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("签发待补认证令牌失败: %v", err)
+	}
+	claims, err := issuer.Parse(token)
+	if err != nil {
+		t.Fatalf("解析待补认证令牌失败: %v", err)
+	}
+	if claims.Scope != ScopeBindOnly || claims.UID != "uid-wechat_abc" || claims.Subject != "uid-wechat_abc" {
+		t.Fatalf("待补认证令牌声明错误: %+v", claims)
+	}
+
+	if _, _, err := issuer.IssueSession(Session{
+		UID:         "uid-wechat_abc",
+		CasdoorUser: "wechat_abc",
+		Role:        RolePending,
+		Scope:       ScopeFull,
+	}, time.Hour); err == nil {
+		t.Fatal("待补认证会话不允许使用 full 作用域")
+	}
+}
+
+func TestIssueBoundSessionUsesFullScopeAndSubjectIsUID(t *testing.T) {
+	issuer := newTestIssuer(t)
+
+	token, _, err := issuer.IssueSession(Session{
+		UID:         "uid-2026000001",
+		StudentID:   "2026000001",
+		CasdoorUser: "2026000001",
+		Role:        RoleStudent,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("签发正式令牌失败: %v", err)
+	}
+	claims, err := issuer.Parse(token)
+	if err != nil {
+		t.Fatalf("解析正式令牌失败: %v", err)
+	}
+	if claims.Scope != ScopeFull || claims.UID != "uid-2026000001" || claims.Subject != "uid-2026000001" {
+		t.Fatalf("正式令牌声明错误: %+v", claims)
+	}
+	if claims.StudentID != "2026000001" {
+		t.Fatalf("正式令牌学号错误: %+v", claims)
+	}
+}
+
+func TestParseRejectsScopeRoleMismatch(t *testing.T) {
+	issuer := newTestIssuer(t)
+
+	claims := Claims{
+		StudentID: "2026000001",
+		UID:       "uid-2026000001",
+		Role:      RoleStudent,
+		Scope:     ScopeBindOnly,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "student-verifier",
+			Subject:   "uid-2026000001",
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	}
+	forged, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(testSecret))
+	if err != nil {
+		t.Fatalf("构造令牌失败: %v", err)
+	}
+	if _, err := issuer.Parse(forged); err == nil {
+		t.Fatal("正式角色携带 bind_only 作用域应当被拒绝")
+	}
+}

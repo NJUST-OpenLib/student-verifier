@@ -22,6 +22,7 @@ var sixDigits = regexp.MustCompile(`[0-9]{6}`)
 func pendingSession(t *testing.T, env *testEnv, casdoorUser string) string {
 	t.Helper()
 	token, _, err := env.issuer.IssueSession(auth.Session{
+		UID:         env.identity.accountID(casdoorUser),
 		CasdoorUser: casdoorUser,
 		Role:        auth.RolePending,
 	}, time.Hour)
@@ -143,19 +144,79 @@ func TestVerifySchoolTicketBindsPendingSession(t *testing.T) {
 	}
 }
 
-func TestVerifySchoolTicketRejectsMismatchedStudent(t *testing.T) {
+// 已登录用户用新学号票据核验时视为升学：uid 不变，主学号切换，旧学号归档。
+func TestVerifySchoolTicketUpgradesStudentID(t *testing.T) {
 	env := newTestEnv(t)
+	token, _ := login(t, env.router, "ST-good")
+	ctx := context.Background()
+
+	before, err := env.store.GetProfile(ctx, testAdminID)
+	if err != nil {
+		t.Fatalf("读取原档案失败: %v", err)
+	}
+
+	status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", map[string]string{
+		"ticket":  "ST-student",
+		"service": "https://bkjw.njust.edu.cn/index",
+	}, token)
+	if status != http.StatusOK || !response.OK {
+		t.Fatalf("升学换学号应当成功，实际状态码 %d，错误 %+v", status, response.Error)
+	}
+	data := decodeData(t, response)
+	if data["token"] == "" {
+		t.Fatal("升学后应返回新会话令牌")
+	}
+	student, _ := data["student"].(map[string]any)
+	if student["studentId"] != "2026000002" {
+		t.Fatalf("新学号错误: %v", student["studentId"])
+	}
+
+	claims, err := env.issuer.Parse(data["token"].(string))
+	if err != nil {
+		t.Fatalf("解析新令牌失败: %v", err)
+	}
+	if claims.UID != before.UID || claims.StudentID != "2026000002" {
+		t.Fatalf("升学后 uid 应不变、学号应切换，实际 uid=%q sid=%q", claims.UID, claims.StudentID)
+	}
+
+	newProfile, err := env.store.GetProfile(ctx, "2026000002")
+	if err != nil {
+		t.Fatalf("读取新档案失败: %v", err)
+	}
+	if newProfile.UID != before.UID || !newProfile.IsPrimary || newProfile.Status != "active" {
+		t.Fatalf("新档案状态错误: %+v", newProfile)
+	}
+	oldProfile, err := env.store.GetProfile(ctx, testAdminID)
+	if err != nil {
+		t.Fatalf("读取旧档案失败: %v", err)
+	}
+	if oldProfile.IsPrimary || oldProfile.Status != "graduated" {
+		t.Fatalf("旧学号应归档为 graduated，实际: %+v", oldProfile)
+	}
+	audits, err := env.store.IdentityAuditsByStudent(ctx, "2026000002", 10)
+	if err != nil || len(audits) == 0 || audits[0].Action != store.IdentityActionUpgradeSID {
+		t.Fatalf("应写入 upgrade_sid 审计，实际: %v %+v", err, audits)
+	}
+	if len(env.identity.upgrades) != 1 {
+		t.Fatalf("应同步一次升学属性，实际 %v", env.identity.upgrades)
+	}
+}
+
+// 新学号已被其他账号占用时，升学必须被拒绝。
+func TestVerifySchoolTicketUpgradeRejectsOccupiedStudentID(t *testing.T) {
+	env := newTestEnv(t)
+	seedBinding(t, env, "2026000002", "other_user")
 	token, _ := login(t, env.router, "ST-good")
 
 	status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", map[string]string{
 		"ticket":  "ST-student",
 		"service": "https://bkjw.njust.edu.cn/index",
 	}, token)
-	if status != http.StatusForbidden {
-		t.Fatalf("他人票据应当被拒绝，实际状态码 %d", status)
+	if status != http.StatusConflict {
+		t.Fatalf("新学号被占用应返回 409，实际 %d", status)
 	}
-	if response.Error == nil || response.Error.Code != codeForbidden {
-		t.Fatalf("错误码错误: %+v", response.Error)
+	if response.Error == nil || response.Error.Code != codeStudentIDAlreadyBound {
+		t.Fatalf("错误码应为 STUDENT_ID_ALREADY_BOUND: %+v", response.Error)
 	}
 }
 
@@ -179,14 +240,7 @@ func TestVerifySchoolTicketRejectsReusedTicket(t *testing.T) {
 
 func TestVerifySchoolTicketRejectsOccupiedCasdoorAccount(t *testing.T) {
 	env := newTestEnv(t)
-	ctx := context.Background()
-
-	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
-		StudentID:   "2026000001",
-		CasdoorUser: "wechat_abc",
-	}); err != nil {
-		t.Fatalf("预置绑定失败: %v", err)
-	}
+	seedBinding(t, env, "2026000001", "wechat_abc")
 
 	token := pendingSession(t, env, "wechat_abc")
 	status, response := call(t, env.router, http.MethodPost, "/api/verify/school/ticket", map[string]string{
@@ -211,7 +265,7 @@ func TestPendingSessionCannotSetPassword(t *testing.T) {
 	if status != http.StatusForbidden {
 		t.Fatalf("待补认证会话应当被拒绝，实际状态码 %d", status)
 	}
-	if response.Error == nil || response.Error.Code != codeVerificationRequired {
+	if response.Error == nil || response.Error.Code != codeNeedBindStudentID {
 		t.Fatalf("错误码错误: %+v", response.Error)
 	}
 }
@@ -367,16 +421,8 @@ func TestOAuthExchangeRejectsUnknownCode(t *testing.T) {
 
 func TestOAuthExchangeIssuesBoundSession(t *testing.T) {
 	env := newTestEnv(t)
-	ctx := context.Background()
-
-	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
-		StudentID:   "2026000001",
-		CasdoorUser: "wechat_abc",
-		Email:       "2026000001@njust.edu.cn",
-	}); err != nil {
-		t.Fatalf("预置绑定失败: %v", err)
-	}
-	env.handlers.cache.Set(codeCachePrefix+"code-bound", "wechat_abc", time.Minute)
+	seedBinding(t, env, "2026000001", "wechat_abc")
+	env.handlers.cache.Set(codeCachePrefix+"code-bound", oauthLogin{Name: "wechat_abc", ID: env.identity.accountID("wechat_abc")}, time.Minute)
 
 	status, response := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", map[string]string{
 		"code": "code-bound",
@@ -418,29 +464,34 @@ func TestOAuthExchangeIssuesPendingSession(t *testing.T) {
 	}
 }
 
-func TestOAuthExchangeFallsBackToStudentIDAccount(t *testing.T) {
+// 账号名恰好等于某个学号时，也不得按学号认领该学生的档案（防止昵称碰撞越权）。
+func TestOAuthExchangeNeverTreatsAccountNameAsStudentID(t *testing.T) {
 	env := newTestEnv(t)
-	ctx := context.Background()
-
-	if _, _, err := env.store.BindStudentIdentity(ctx, store.BindingInput{
-		StudentID:   "2026000001",
-		CasdoorUser: "wechat_abc",
-	}); err != nil {
-		t.Fatalf("预置绑定失败: %v", err)
-	}
-	// 账号中心账号名与学号一致时，按学号回退查找档案。
-	env.handlers.cache.Set(codeCachePrefix+"code-fallback", "2026000001", time.Minute)
+	seedBinding(t, env, "2026000001", "wechat_abc")
+	env.handlers.cache.Set(codeCachePrefix+"code-collision", "2026000001", time.Minute)
 
 	status, response := call(t, env.router, http.MethodPost, "/api/auth/oauth-exchange", map[string]string{
-		"code": "code-fallback",
+		"code": "code-collision",
 	}, "")
 	if status != http.StatusOK || !response.OK {
 		t.Fatalf("换取登录态失败: %d %+v", status, response.Error)
 	}
 
 	data := decodeData(t, response)
-	if data["pending"] != false {
-		t.Fatalf("按学号回退应当得到正式会话: %v", data["pending"])
+	if data["pending"] != true {
+		t.Fatalf("账号名等于学号时不得认领学号档案，应当为待补认证: %v", data["pending"])
+	}
+	if data["student"] != nil {
+		t.Fatalf("待补认证不应返回学生档案: %v", data["student"])
+	}
+
+	// 用该待补认证令牌读取档案，不能看到被碰撞学号的任何信息。
+	profile := loadProfile(t, env, data["token"].(string))
+	if !profile.Pending {
+		t.Fatal("碰撞账号必须停留在待补认证状态")
+	}
+	if profile.Student != nil {
+		t.Fatalf("碰撞账号不得读取到学号档案: %+v", profile.Student)
 	}
 }
 

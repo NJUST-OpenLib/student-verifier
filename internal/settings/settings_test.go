@@ -68,7 +68,7 @@ func TestDefaultsSeeded(t *testing.T) {
 	if smtpCfg.Port != 465 || smtpCfg.Password != "initial-secret" || smtpCfg.Mock {
 		t.Fatalf("SMTP 默认值错误: %+v", smtpCfg)
 	}
-	if service.SessionTTL(ctx).Hours() != 12 {
+	if service.SessionTTL(ctx).Hours() != 2 {
 		t.Fatalf("会话有效期默认值错误: %v", service.SessionTTL(ctx))
 	}
 }

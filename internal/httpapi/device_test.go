@@ -93,7 +93,7 @@ func TestDeviceEndpointsRejectPendingSession(t *testing.T) {
 		if status != http.StatusForbidden {
 			t.Fatalf("%s %s 待补认证会话应返回 403，实际 %d", testCase.method, testCase.path, status)
 		}
-		if response.Error == nil || response.Error.Code != codeVerificationRequired {
+		if response.Error == nil || response.Error.Code != codeNeedBindStudentID {
 			t.Fatalf("%s %s 错误码错误: %+v", testCase.method, testCase.path, response.Error)
 		}
 	}

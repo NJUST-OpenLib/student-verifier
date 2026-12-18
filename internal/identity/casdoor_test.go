@@ -20,6 +20,7 @@ type fakeCasdoor struct {
 	added   []casdoorsdk.User
 	updated []casdoorsdk.User
 	columns []string
+	deleted []string
 	server  *httptest.Server
 }
 
@@ -78,6 +79,17 @@ func (f *fakeCasdoor) handle(w http.ResponseWriter, r *http.Request) {
 		f.updated = append(f.updated, user)
 		f.columns = append(f.columns, r.URL.Query().Get("columns"))
 		f.users[user.Name] = user
+		f.mu.Unlock()
+		io.WriteString(w, `{"status":"ok","data":"Affected"}`)
+
+	case "delete-user":
+		user, ok := f.decodeUser(w, r)
+		if !ok {
+			return
+		}
+		f.mu.Lock()
+		delete(f.users, user.Name)
+		f.deleted = append(f.deleted, user.Name)
 		f.mu.Unlock()
 		io.WriteString(w, `{"status":"ok","data":"Affected"}`)
 
@@ -255,5 +267,131 @@ func TestMarkVerifiedWritesVerifiedBy(t *testing.T) {
 
 	if err := fake.provider().MarkVerified(context.Background(), "wechat_abc", "2026000002", "student_verifier"); err == nil {
 		t.Fatal("非法核验来源应当被拒绝")
+	}
+}
+
+// 合并时撤销临时账号的核验标记、学号属性与社交绑定，同时保留无关属性。
+func TestDetachForMergeClearsVerificationAndSocial(t *testing.T) {
+	fake := newFakeCasdoor(t)
+	fake.users["wechat_temp"] = casdoorsdk.User{
+		Owner:      "built-in",
+		Name:       "wechat_temp",
+		Id:         "uid-temp",
+		Tag:        VerifiedTag,
+		IsVerified: true,
+		WeChat:     "openid-temp",
+		QQ:         "qq-temp",
+		Properties: map[string]string{
+			"student_id":          "2026000001",
+			"current_student_id":  "2026000001",
+			"verified_by":         VerifiedBySchoolAuth,
+			"uid":                 "uid-temp",
+			"has_custom_password": "true",
+		},
+	}
+
+	if err := fake.provider().DetachForMerge(context.Background(), "wechat_temp"); err != nil {
+		t.Fatalf("撤销临时账号状态失败: %v", err)
+	}
+	_, updated, columns := fake.snapshot()
+	if len(updated) != 1 {
+		t.Fatalf("应回写 1 次，实际 %d", len(updated))
+	}
+	if columns[0] != "tag,isVerified,properties,wechat,qq" {
+		t.Fatalf("回写列集合错误: %q", columns[0])
+	}
+	got := updated[0]
+	if got.Tag != "" || got.IsVerified || got.WeChat != "" || got.QQ != "" {
+		t.Fatalf("核验标记与社交绑定应清空: %+v", got)
+	}
+	for _, key := range []string{"student_id", "current_student_id", "verified_by", "uid"} {
+		if _, exists := got.Properties[key]; exists {
+			t.Fatalf("学号属性 %s 应清除: %+v", key, got.Properties)
+		}
+	}
+	if got.Properties["has_custom_password"] != "true" {
+		t.Fatalf("无关属性应保留: %+v", got.Properties)
+	}
+}
+
+// 把微信、QQ 绑定写到目标账号，只更新非空项。
+func TestAttachSocialWritesSelectedColumns(t *testing.T) {
+	fake := newFakeCasdoor(t)
+	fake.users["target_user"] = casdoorsdk.User{
+		Owner: "built-in",
+		Name:  "target_user",
+		Id:    "uid-target",
+	}
+
+	if err := fake.provider().AttachSocial(context.Background(), "target_user", "openid-new", ""); err != nil {
+		t.Fatalf("写入社交绑定失败: %v", err)
+	}
+	_, updated, columns := fake.snapshot()
+	if len(updated) != 1 || columns[0] != "wechat" {
+		t.Fatalf("应只更新 wechat 列: %v %q", len(updated), columns)
+	}
+	if updated[0].WeChat != "openid-new" || updated[0].QQ != "" {
+		t.Fatalf("写入内容错误: %+v", updated[0])
+	}
+
+	if err := fake.provider().AttachSocial(context.Background(), "target_user", "", ""); err != nil {
+		t.Fatalf("空值应幂等: %v", err)
+	}
+	if _, updated, _ := fake.snapshot(); len(updated) != 1 {
+		t.Fatalf("空值不应触发回写: %d", len(updated))
+	}
+}
+
+// 删除账号：存在时调用 delete-user，不存在视为已清理。
+func TestDeleteAccountHandlesExistingAndMissing(t *testing.T) {
+	fake := newFakeCasdoor(t)
+	fake.users["temp_user"] = casdoorsdk.User{Owner: "built-in", Name: "temp_user"}
+
+	if err := fake.provider().DeleteAccount(context.Background(), "temp_user"); err != nil {
+		t.Fatalf("删除账号失败: %v", err)
+	}
+	fake.mu.Lock()
+	deleted := append([]string(nil), fake.deleted...)
+	_, stillExists := fake.users["temp_user"]
+	fake.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != "temp_user" || stillExists {
+		t.Fatalf("账号应被删除: %v %v", deleted, stillExists)
+	}
+
+	if err := fake.provider().DeleteAccount(context.Background(), "missing_user"); err != nil {
+		t.Fatalf("账号不存在应视为成功: %v", err)
+	}
+}
+
+// 升学换学号：current_student_id 与 student_id 切到新学号，旧学号进入历史。
+func TestRecordStudentUpgradeUpdatesProperties(t *testing.T) {
+	fake := newFakeCasdoor(t)
+	fake.users["2026000001"] = casdoorsdk.User{
+		Owner: "built-in",
+		Name:  "2026000001",
+		Id:    "uid-1",
+		Properties: map[string]string{
+			"student_id":          "2026000001",
+			"current_student_id":  "2026000001",
+			"has_custom_password": "true",
+		},
+	}
+
+	if err := fake.provider().RecordStudentUpgrade(context.Background(), "2026000001", "M2026000002", "2026000001"); err != nil {
+		t.Fatalf("同步升学属性失败: %v", err)
+	}
+	_, updated, columns := fake.snapshot()
+	if len(updated) != 1 || columns[0] != "properties" {
+		t.Fatalf("应只更新 properties 列: %v %q", len(updated), columns)
+	}
+	got := updated[0].Properties
+	if got["current_student_id"] != "M2026000002" || got["student_id"] != "M2026000002" {
+		t.Fatalf("主学号未切换: %+v", got)
+	}
+	if got["history_student_ids"] != "2026000001" {
+		t.Fatalf("历史学号未记录: %+v", got)
+	}
+	if got["uid"] != "uid-1" || got["has_custom_password"] != "true" {
+		t.Fatalf("其他属性应保留: %+v", got)
 	}
 }
