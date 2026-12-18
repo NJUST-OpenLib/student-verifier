@@ -207,3 +207,4 @@ ADMIN_STUDENT_IDS=922110800724
 6. **绑定合并**：学号已归属其他 uid 时，若目标已绑定同类型微信/QQ 则返回 409 `STUDENT_ID_ALREADY_BOUND`；否则先写合并审计备份，清空临时账号核验标记与社交绑定，迁移登录方式与微信/QQ 到目标账号并刷新核验属性，临时账号标 `merged` 并删除。合并后向学号教育邮箱异步发送提醒。
 7. **清理**：每小时检查 `pending_verify` 且创建超过 48 小时的账号，删除账号中心临时账号并清理本地记录，写入 `clean_pending` 审计。
 8. **会话**：本地 JWT 增加 `uid` 与 `scope`（`full` / `bind_only`），`sub = uid`；`auth.session_ttl_hours` 默认 2。官方 `access_token` 有效期与刷新回查属 Casdoor 配置，不在本服务内。
+9. **校园直登的官方令牌识别**：`POST /api/auth/campus-login` 读取 `X-UserCenter-Token`（客户端 PKCE 得到的用户中心官方 `access_token`）；验签限定 RS256、校验 `exp` 与 `iss`，取令牌内用户 `id` 作为当前账号进入绑定或合并。与本地待补认证 `Authorization` 同时出现时本地令牌优先；无效官方令牌返回 401 `unauthorized`。
