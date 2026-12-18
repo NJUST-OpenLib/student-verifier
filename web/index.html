@@ -797,7 +797,7 @@
               throw authErr;
             }
 
-            if (result.status === 403 && backendCode === 'verification_required') {
+            if (result.status === 403 && (backendCode === 'verification_required' || backendCode === 'NEED_BIND_STUDENT_ID')) {
               var verifyMessage = backendMessage || '需要完成身份验证';
               notify(verifyMessage, 'warn');
               var verifyErr = new Error(verifyMessage);

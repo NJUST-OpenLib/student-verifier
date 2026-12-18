@@ -84,6 +84,7 @@ func run() error {
 	}
 
 	provider := identity.NewCasdoor(cfg.Casdoor, log)
+	httpapi.BackfillLegacyUIDs(rootCtx, dataStore, provider, log)
 	sender := mail.NewSender(log)
 	validator := schoolauth.NewValidator(func(ctx context.Context) string {
 		return settingsService.SchoolAuthBaseURL(ctx)
@@ -111,7 +112,7 @@ func run() error {
 		IdleTimeout:       90 * time.Second,
 	}
 
-	go housekeeping(rootCtx, log, dataStore, settingsService)
+	go housekeeping(rootCtx, log, dataStore, settingsService, provider)
 
 	if err := serveUntilSignal(rootCtx, server, nil, log); err != nil {
 		return err
@@ -157,8 +158,8 @@ func serveUntilSignal(ctx context.Context, server *http.Server, listener net.Lis
 	return <-serveErr
 }
 
-// housekeeping 周期清理过期票据与验证码，避免表持续膨胀。
-func housekeeping(ctx context.Context, log *slog.Logger, dataStore *store.Store, settingsService *settings.Service) {
+// housekeeping 周期清理过期票据与验证码，并删除超过 48 小时仍未绑定学号的临时账号。
+func housekeeping(ctx context.Context, log *slog.Logger, dataStore *store.Store, settingsService *settings.Service, provider identity.Provider) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 
@@ -167,7 +168,7 @@ func housekeeping(ctx context.Context, log *slog.Logger, dataStore *store.Store,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			purgeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			purgeCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			ticketBefore := time.Now().UTC().Add(-settingsService.TicketRetention(purgeCtx)).Format(time.RFC3339)
 			removed, err := dataStore.PurgeTickets(purgeCtx, ticketBefore)
 			if err != nil {
@@ -178,10 +179,11 @@ func housekeeping(ctx context.Context, log *slog.Logger, dataStore *store.Store,
 			if codeErr != nil {
 				log.Warn("清理验证码失败", "error", codeErr.Error())
 			}
+			cleaned := httpapi.CleanupPendingUsers(purgeCtx, log, dataStore, provider, time.Now)
 			cancel()
 
-			if err == nil || codeErr == nil {
-				log.Info("清理过期数据", "tickets", removed, "codes", codes)
+			if err == nil || codeErr == nil || cleaned > 0 {
+				log.Info("清理过期数据", "tickets", removed, "codes", codes, "pending_users", cleaned)
 			}
 		}
 	}

@@ -21,7 +21,12 @@ const (
 	codeUpstreamFailed = "upstream_failed"
 	codeInternal       = "internal_error"
 	// codeVerificationRequired 表示会话尚未绑定学号，需要先完成补认证。
+	// 保留旧值用于兼容既有前端与调用方。
 	codeVerificationRequired = "verification_required"
+	// codeNeedBindStudentID 表示 bind_only 会话访问了业务接口，需要先绑定学号。
+	codeNeedBindStudentID = "NEED_BIND_STUDENT_ID"
+	// codeStudentIDAlreadyBound 表示学号已被其他账号占用或已绑定同类型登录方式。
+	codeStudentIDAlreadyBound = "STUDENT_ID_ALREADY_BOUND"
 )
 
 const maxBodyBytes = 1 << 20

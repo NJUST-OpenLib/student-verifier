@@ -73,6 +73,14 @@ func (p *CasdoorProvider) EnsureStudent(ctx context.Context, student Student) (b
 			existing.Properties["student_id"] = student.StudentID
 			changed = true
 		}
+		if existing.Properties["current_student_id"] != student.StudentID {
+			existing.Properties["current_student_id"] = student.StudentID
+			changed = true
+		}
+		if existing.Id != "" && existing.Properties["uid"] != existing.Id {
+			existing.Properties["uid"] = existing.Id
+			changed = true
+		}
 		if existing.Properties["verified_by"] != VerifiedBySchoolAuth {
 			existing.Properties["verified_by"] = VerifiedBySchoolAuth
 			changed = true
@@ -157,6 +165,7 @@ func (p *CasdoorProvider) ExchangeCode(ctx context.Context, code string) (*Accou
 	}
 
 	account := &Account{
+		ID:          claims.Id,
 		Name:        claims.Name,
 		DisplayName: claims.DisplayName,
 		AvatarURL:   claims.Avatar,
@@ -181,6 +190,7 @@ func (p *CasdoorProvider) ExchangeCode(ctx context.Context, code string) (*Accou
 		return account, nil
 	}
 
+	account.ID = user.Id
 	account.DisplayName = user.DisplayName
 	account.AvatarURL = user.Avatar
 	account.Email = user.Email
@@ -206,6 +216,7 @@ func (p *CasdoorProvider) Profile(ctx context.Context, casdoorUser string) (*Acc
 	}
 
 	return &Account{
+		ID:          user.Id,
 		Name:        user.Name,
 		DisplayName: user.DisplayName,
 		AvatarURL:   user.Avatar,
@@ -313,6 +324,10 @@ func (p *CasdoorProvider) MarkVerified(ctx context.Context, casdoorUser, student
 		user.Properties = make(map[string]string, 2)
 	}
 	user.Properties["student_id"] = studentID
+	user.Properties["current_student_id"] = studentID
+	if user.Id != "" {
+		user.Properties["uid"] = user.Id
+	}
 	user.Properties["verified_by"] = verifiedBy
 
 	ok, err := client.UpdateUser(user)
@@ -327,6 +342,163 @@ func (p *CasdoorProvider) MarkVerified(ctx context.Context, casdoorUser, student
 			slog.String("casdoor_user", casdoorUser),
 			slog.String("student_id", studentID),
 		)
+	}
+	return nil
+}
+
+// DetachForMerge 撤销临时账号的核验标记与学号属性，并清空微信、QQ 绑定。
+// 账号本身保留，由调用方决定是否调用 DeleteAccount。
+func (p *CasdoorProvider) DetachForMerge(ctx context.Context, casdoorUser string) error {
+	if strings.TrimSpace(casdoorUser) == "" {
+		return errors.New("撤销核验状态缺少账号")
+	}
+	client := p.client.WithContext(ctx)
+	user, err := client.GetUser(casdoorUser)
+	if err != nil {
+		return fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return errors.New("读取账号中心账号失败: 账号不存在")
+	}
+
+	user.Tag = ""
+	user.IsVerified = false
+	user.WeChat = ""
+	user.QQ = ""
+	properties := make(map[string]string, len(user.Properties))
+	for key, value := range user.Properties {
+		switch key {
+		case "student_id", "current_student_id", "verified_by", "uid", "history_student_ids":
+			continue
+		}
+		properties[key] = value
+	}
+	user.Properties = properties
+
+	ok, err := client.UpdateUserForColumns(user, []string{"tag", "isVerified", "properties", "wechat", "qq"})
+	if err != nil {
+		return fmt.Errorf("撤销临时账号核验状态失败: %w", err)
+	}
+	if !ok {
+		return errors.New("撤销临时账号核验状态失败: 上游未返回成功状态")
+	}
+	return nil
+}
+
+// AttachSocial 把微信或 QQ 绑定写到目标账号，空字符串表示保持原值。
+func (p *CasdoorProvider) AttachSocial(ctx context.Context, casdoorUser, wechat, qq string) error {
+	if strings.TrimSpace(casdoorUser) == "" {
+		return errors.New("写入社交绑定缺少账号")
+	}
+	wechat = strings.TrimSpace(wechat)
+	qq = strings.TrimSpace(qq)
+	if wechat == "" && qq == "" {
+		return nil
+	}
+	client := p.client.WithContext(ctx)
+	user, err := client.GetUser(casdoorUser)
+	if err != nil {
+		return fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return errors.New("读取账号中心账号失败: 账号不存在")
+	}
+	columns := make([]string, 0, 2)
+	if wechat != "" {
+		user.WeChat = wechat
+		columns = append(columns, "wechat")
+	}
+	if qq != "" {
+		user.QQ = qq
+		columns = append(columns, "qq")
+	}
+	ok, err := client.UpdateUserForColumns(user, columns)
+	if err != nil {
+		return fmt.Errorf("写入社交绑定失败: %w", err)
+	}
+	if !ok {
+		return errors.New("写入社交绑定失败: 上游未返回成功状态")
+	}
+	return nil
+}
+
+// DeleteAccount 删除临时账号。账号不存在视为已清理。
+func (p *CasdoorProvider) DeleteAccount(ctx context.Context, casdoorUser string) error {
+	if strings.TrimSpace(casdoorUser) == "" {
+		return errors.New("删除账号缺少账号名")
+	}
+	client := p.client.WithContext(ctx)
+	user, err := client.GetUser(casdoorUser)
+	if err != nil {
+		if p.logger != nil {
+			p.logger.Warn("删除前读取账号失败，视为不存在",
+				slog.String("casdoor_user", casdoorUser),
+				slog.String("error", err.Error()),
+			)
+		}
+		return nil
+	}
+	if user == nil || user.Name == "" {
+		return nil
+	}
+	ok, err := client.DeleteUser(user)
+	if err != nil {
+		return fmt.Errorf("删除账号失败: %w", err)
+	}
+	if !ok {
+		return errors.New("删除账号失败: 上游未返回成功状态")
+	}
+	return nil
+}
+
+// RecordStudentUpgrade 把账号属性的当前学号切到新学号，并追加历史学号。
+func (p *CasdoorProvider) RecordStudentUpgrade(ctx context.Context, casdoorUser, newStudentID, oldStudentID string) error {
+	if strings.TrimSpace(casdoorUser) == "" || strings.TrimSpace(newStudentID) == "" {
+		return errors.New("同步升学属性缺少账号或学号")
+	}
+	client := p.client.WithContext(ctx)
+	user, err := client.GetUser(casdoorUser)
+	if err != nil {
+		return fmt.Errorf("读取账号中心账号失败: %w", err)
+	}
+	if user == nil || user.Name == "" {
+		return errors.New("读取账号中心账号失败: 账号不存在")
+	}
+	if user.Properties == nil {
+		user.Properties = make(map[string]string, 4)
+	}
+	user.Properties["student_id"] = newStudentID
+	user.Properties["current_student_id"] = newStudentID
+	if user.Id != "" {
+		user.Properties["uid"] = user.Id
+	}
+
+	history := make([]string, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	for _, item := range strings.Split(user.Properties["history_student_ids"], ",") {
+		item = strings.TrimSpace(item)
+		if item == "" || item == newStudentID {
+			continue
+		}
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		history = append(history, item)
+	}
+	if old := strings.TrimSpace(oldStudentID); old != "" && old != newStudentID {
+		if _, ok := seen[old]; !ok {
+			history = append(history, old)
+		}
+	}
+	user.Properties["history_student_ids"] = strings.Join(history, ",")
+
+	ok, err := client.UpdateUserForColumns(user, []string{"properties"})
+	if err != nil {
+		return fmt.Errorf("同步升学属性失败: %w", err)
+	}
+	if !ok {
+		return errors.New("同步升学属性失败: 上游未返回成功状态")
 	}
 	return nil
 }

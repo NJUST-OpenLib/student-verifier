@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/njust-store/student-verifier/internal/auth"
 	"github.com/njust-store/student-verifier/internal/identity"
 	"github.com/njust-store/student-verifier/internal/store"
 )
@@ -96,7 +95,12 @@ func (h *Handlers) oauthCallback(c *gin.Context) {
 		h.redirectWithError(c, "生成一次性换取码失败，请重新发起登录")
 		return
 	}
-	h.cache.Set(codeCachePrefix+exchangeCode, account.Name, exchangeCodeTTL)
+	h.cache.Set(codeCachePrefix+exchangeCode, oauthLogin{
+		Name:   account.Name,
+		ID:     account.ID,
+		WeChat: account.WeChat,
+		QQ:     account.QQ,
+	}, exchangeCodeTTL)
 
 	h.writeAudit(ctx, "oauth_callback", "", clientIP(c), "casdoor_user="+account.Name)
 	h.redirectTo(c, url.Values{"oauthCode": {exchangeCode}})
@@ -141,56 +145,73 @@ func (h *Handlers) oauthExchange(c *gin.Context) {
 	}
 	h.cache.Delete(cacheKey)
 
-	casdoorUser, _ := value.(string)
-	if casdoorUser == "" {
+	var login oauthLogin
+	switch typed := value.(type) {
+	case oauthLogin:
+		login = typed
+	case *oauthLogin:
+		if typed != nil {
+			login = *typed
+		}
+	case string:
+		login = oauthLogin{Name: typed}
+	}
+	if strings.TrimSpace(login.Name) == "" {
 		respondError(c, http.StatusBadRequest, codeInvalidRequest, "换取码已失效，请重新发起登录")
 		return
 	}
 
-	profile, err := h.store.FindProfileByCasdoorUser(ctx, casdoorUser)
-	if errors.Is(err, store.ErrProfileNotFound) {
-		// 账号中心账号名可能与学号一致，按学号再查一次。
-		profile, err = h.store.GetProfile(ctx, casdoorUser)
+	user, _, err := h.resolveOAuthLogin(ctx, login)
+	if err != nil {
+		h.log.Error("解析账号中心登录账号失败",
+			"error", err.Error(),
+			"request_id", c.GetString(contextRequestID),
+		)
+		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "账号中心暂时不可用，请稍后重试")
+		return
 	}
 
-	switch {
-	case err == nil:
-		if _, _, touchErr := h.store.UpsertProfile(ctx, profile.StudentID, profile.SchoolAccount, profile.Email, casdoorUser); touchErr != nil {
-			h.log.Warn("更新登录时间失败",
-				"student_id", profile.StudentID,
-				"error", touchErr.Error(),
-			)
-		}
-		h.respondBoundSession(c, ctx, profile, casdoorUser)
-
-	case errors.Is(err, store.ErrProfileNotFound):
-		token, expiresAt, issueErr := h.tokens.IssueSession(auth.Session{
-			CasdoorUser: casdoorUser,
-			Role:        auth.RolePending,
-		}, h.settings.SessionTTL(ctx))
-		if issueErr != nil {
-			h.internalError(c, "签发登录态失败", issueErr)
+	switch user.Status {
+	case store.UserStatusDisabled:
+		respondError(c, http.StatusForbidden, codeForbidden, "账号已停用")
+		return
+	case store.UserStatusActive:
+		profile, profileErr := h.store.GetPrimaryProfileByUID(ctx, user.UID)
+		if profileErr == nil {
+			if touchErr := h.store.RecordProfileLogin(ctx, profile.StudentID); touchErr != nil {
+				h.log.Warn("更新登录时间失败", "student_id", profile.StudentID, "error", touchErr.Error())
+			}
+			h.respondBoundSession(c, ctx, profile, user.UID, user.CasdoorUser)
 			return
 		}
-		h.writeAudit(ctx, "oauth_login_pending", "", clientIP(c), "casdoor_user="+casdoorUser)
-		respondOK(c, oauthExchangeResponse{
-			Token:            token,
-			TokenType:        "Bearer",
-			ExpiresAt:        expiresAt.Format(time.RFC3339),
-			Pending:          true,
-			Student:          nil,
-			CasdoorUser:      casdoorUser,
-			AccountCenterURL: h.accountCenterURL(),
-		})
-
-	default:
-		h.internalError(c, "读取学生档案失败", err)
+		if !errors.Is(profileErr, store.ErrProfileNotFound) {
+			h.internalError(c, "读取学生档案失败", profileErr)
+			return
+		}
+		// 标记为 active 但没有主学籍属于异常数据，按待补认证处理。
+		h.log.Warn("账号状态为 active 但没有主学籍档案", "uid", user.UID)
 	}
+
+	token, expiresAt, issueErr := h.issuePendingSession(ctx, user.UID, user.CasdoorUser)
+	if issueErr != nil {
+		h.internalError(c, "签发登录态失败", issueErr)
+		return
+	}
+	h.writeAudit(ctx, "oauth_login_pending", "", clientIP(c), "casdoor_user="+user.CasdoorUser)
+	respondOK(c, oauthExchangeResponse{
+		Token:            token,
+		TokenType:        "Bearer",
+		ExpiresAt:        expiresAt,
+		Pending:          true,
+		Student:          nil,
+		CasdoorUser:      user.CasdoorUser,
+		AccountCenterURL: h.accountCenterURL(),
+	})
 }
 
 // respondBoundSession 为已绑定学号的账号签发正式会话。
-func (h *Handlers) respondBoundSession(c *gin.Context, ctx context.Context, profile *store.Profile, casdoorUser string) {
-	token, expiresAt, err := h.issueSession(ctx, profile.StudentID, casdoorUser)
+func (h *Handlers) respondBoundSession(c *gin.Context, ctx context.Context, profile *store.Profile, uid, casdoorUser string) {
+	token, expiresAt, err := h.issueBoundSession(ctx, uid, profile.StudentID, casdoorUser)
 	if err != nil {
 		h.internalError(c, "签发登录态失败", err)
 		return
@@ -201,7 +222,7 @@ func (h *Handlers) respondBoundSession(c *gin.Context, ctx context.Context, prof
 	respondOK(c, oauthExchangeResponse{
 		Token:            token,
 		TokenType:        "Bearer",
-		ExpiresAt:        expiresAt.Format(time.RFC3339),
+		ExpiresAt:        expiresAt,
 		Pending:          false,
 		Student:          &view,
 		CasdoorUser:      casdoorUser,

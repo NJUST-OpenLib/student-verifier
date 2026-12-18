@@ -80,8 +80,8 @@ func newEngine(deps Deps) (*gin.Engine, *Handlers) {
 
 	user := api.Group("/user", handlers.authRequired())
 	user.GET("/profile", handlers.profile)
-	user.POST("/nickname", handlers.updateNickname)
-	user.GET("/login-history", handlers.loginHistory)
+	user.POST("/nickname", handlers.studentRequired(), handlers.updateNickname)
+	user.GET("/login-history", handlers.studentRequired(), handlers.loginHistory)
 	user.POST("/set-password", handlers.studentRequired(), handlers.setPassword)
 	user.GET("/devices", handlers.studentRequired(), handlers.listDevices)
 	user.POST("/devices", handlers.studentRequired(), handlers.upsertDevice)

@@ -38,6 +38,8 @@ type Provider interface {
 
 // Account 是账号中心返回的账号身份快照。
 type Account struct {
+	// ID 是账号中心用户内部 Id（OIDC 令牌 sub），也是本服务 users.uid 的取值。
+	ID          string
 	Name        string
 	DisplayName string
 	AvatarURL   string
@@ -61,6 +63,23 @@ func (a *Account) HasCustomPassword() bool {
 // OAuthProvider 用授权码换取账号中心账号，供微信与 QQ 登录使用。
 type OAuthProvider interface {
 	ExchangeCode(ctx context.Context, code string) (*Account, error)
+}
+
+// AccountMerger 抽象合并账号时对账号中心账号的改绑操作。
+// 所有方法只改账号字段，不删除账号本身的能力由 DeleteAccount 单独提供。
+type AccountMerger interface {
+	// DetachForMerge 撤销临时账号的核验标记、学号属性，并清空微信与 QQ 绑定。
+	DetachForMerge(ctx context.Context, casdoorUser string) error
+	// AttachSocial 把微信或 QQ 绑定写到目标账号，空字符串表示该项不改。
+	AttachSocial(ctx context.Context, casdoorUser, wechat, qq string) error
+	// DeleteAccount 删除账号（账号中心为软删除），账号不存在视为成功。
+	DeleteAccount(ctx context.Context, casdoorUser string) error
+}
+
+// StudentUpgrader 同步升学换学号后的账号属性。
+type StudentUpgrader interface {
+	// RecordStudentUpgrade 把主学号切换到 newStudentID，并保留 oldStudentID 到历史属性。
+	RecordStudentUpgrade(ctx context.Context, casdoorUser, newStudentID, oldStudentID string) error
 }
 
 // VerifiedMarker 把核验结果回写到账号中心账号。

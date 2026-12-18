@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -18,10 +19,21 @@ const (
 	RolePending = "pending"
 )
 
+// 令牌作用域。bind_only 只能访问档案与补认证接口，业务接口一律 403。
+const (
+	ScopeFull     = "full"
+	ScopeBindOnly = "bind_only"
+)
+
 // Claims 是本服务签发的会话声明。
 type Claims struct {
 	StudentID string `json:"sid"`
-	Role      string `json:"role"`
+	// UID 是账号中心用户 Id（OIDC 令牌 sub），本地不可变主键。
+	// 兼容旧令牌，允许为空；新签发的令牌都会带上。
+	UID  string `json:"uid,omitempty"`
+	Role string `json:"role"`
+	// Scope 为 bind_only 时禁止访问业务接口。
+	Scope string `json:"scope,omitempty"`
 	// CasdoorUser 是账号中心账号名，仅补认证流程与账号回写需要。
 	CasdoorUser string `json:"cau,omitempty"`
 	jwt.RegisteredClaims
@@ -31,8 +43,10 @@ type Claims struct {
 // StudentID 为空的会话必然是 RolePending，凭 CasdoorUser 识别身份。
 type Session struct {
 	StudentID   string
+	UID         string
 	CasdoorUser string
 	Role        string
+	Scope       string
 }
 
 // Issuer 负责签发与校验会话令牌。
@@ -66,12 +80,27 @@ func (i *Issuer) IssueSession(session Session, ttl time.Duration) (string, time.
 	if role != RoleStudent && role != RoleAdmin && role != RolePending {
 		return "", time.Time{}, errors.New("角色取值非法")
 	}
+	scope := session.Scope
 	if role == RolePending {
 		if session.CasdoorUser == "" {
 			return "", time.Time{}, errors.New("待补认证会话缺少账号中心账号")
 		}
-	} else if session.StudentID == "" {
-		return "", time.Time{}, errors.New("学号不能为空")
+		if scope == "" {
+			scope = ScopeBindOnly
+		}
+		if scope != ScopeBindOnly {
+			return "", time.Time{}, errors.New("待补认证会话只能使用 bind_only 作用域")
+		}
+	} else {
+		if session.StudentID == "" {
+			return "", time.Time{}, errors.New("学号不能为空")
+		}
+		if scope == "" {
+			scope = ScopeFull
+		}
+		if scope != ScopeFull {
+			return "", time.Time{}, errors.New("正式会话作用域非法")
+		}
 	}
 	if ttl <= 0 {
 		return "", time.Time{}, errors.New("有效期必须大于 0")
@@ -84,14 +113,19 @@ func (i *Issuer) IssueSession(session Session, ttl time.Duration) (string, time.
 		return "", time.Time{}, err
 	}
 
-	subject := session.StudentID
+	subject := strings.TrimSpace(session.UID)
+	if subject == "" {
+		subject = session.StudentID
+	}
 	if subject == "" {
 		subject = session.CasdoorUser
 	}
 
 	claims := Claims{
 		StudentID:   session.StudentID,
+		UID:         strings.TrimSpace(session.UID),
 		Role:        role,
+		Scope:       scope,
 		CasdoorUser: session.CasdoorUser,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    i.issuer,
@@ -141,9 +175,22 @@ func (i *Issuer) Parse(raw string) (*Claims, error) {
 		if claims.StudentID == "" {
 			return nil, errors.New("令牌缺少学号声明")
 		}
+		// 旧令牌没有 scope 字段，按正式会话处理。
+		if claims.Scope == "" {
+			claims.Scope = ScopeFull
+		}
+		if claims.Scope != ScopeFull {
+			return nil, errors.New("令牌作用域与角色不匹配")
+		}
 	case RolePending:
 		if claims.CasdoorUser == "" {
 			return nil, errors.New("令牌缺少账号中心账号声明")
+		}
+		if claims.Scope == "" {
+			claims.Scope = ScopeBindOnly
+		}
+		if claims.Scope != ScopeBindOnly {
+			return nil, errors.New("待补认证令牌作用域非法")
 		}
 	default:
 		return nil, errors.New("令牌角色取值非法")

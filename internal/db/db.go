@@ -136,6 +136,59 @@ var migrations = []struct {
 			   ON student_devices(student_id, last_seen_at DESC)`,
 		},
 	},
+	{
+		version: 4,
+		name:    "账号 uid 与身份映射",
+		// uid 直接取账号中心用户的内部 Id（OIDC 令牌的 sub），是本地唯一的不可变主键。
+		// student_profiles 保留既有列与主键，仅追加 uid、is_primary、stage、status、
+		// verified_at 五列；同一 uid 可拥有多条学籍档案（升学换学号），但同一时刻
+		// 只能有一条 is_primary=1。原 casdoor_user 唯一索引改由 users 表承担，
+		// 因为同一账号在多条档案里会重复出现。
+		stmts: []string{
+			`CREATE TABLE IF NOT EXISTS users (
+				uid          TEXT PRIMARY KEY,
+				casdoor_user TEXT NOT NULL DEFAULT '',
+				status       TEXT NOT NULL DEFAULT 'pending_verify',
+				merged_into  TEXT NOT NULL DEFAULT '',
+				created_at   TEXT NOT NULL,
+				updated_at   TEXT NOT NULL
+			)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_casdoor_user
+			   ON users(casdoor_user) WHERE casdoor_user <> ''`,
+			`CREATE TABLE IF NOT EXISTS user_identities (
+				id         INTEGER PRIMARY KEY AUTOINCREMENT,
+				uid        TEXT NOT NULL,
+				provider   TEXT NOT NULL,
+				identifier TEXT NOT NULL,
+				bound_at   TEXT NOT NULL,
+				UNIQUE (provider, identifier)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_user_identities_uid ON user_identities(uid)`,
+			`CREATE TABLE IF NOT EXISTS identity_audit_logs (
+				id          INTEGER PRIMARY KEY AUTOINCREMENT,
+				action      TEXT NOT NULL,
+				from_uid    TEXT NOT NULL DEFAULT '',
+				to_uid      TEXT NOT NULL DEFAULT '',
+				provider    TEXT NOT NULL DEFAULT '',
+				identifier  TEXT NOT NULL DEFAULT '',
+				student_id  TEXT NOT NULL DEFAULT '',
+				detail_json TEXT NOT NULL DEFAULT '{}',
+				created_at  TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_identity_audit_logs_student
+			   ON identity_audit_logs(student_id, created_at DESC)`,
+			`ALTER TABLE student_profiles ADD COLUMN uid TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE student_profiles ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 1`,
+			`ALTER TABLE student_profiles ADD COLUMN stage TEXT NOT NULL DEFAULT 'undergraduate'`,
+			`ALTER TABLE student_profiles ADD COLUMN status TEXT NOT NULL DEFAULT 'active'`,
+			`ALTER TABLE student_profiles ADD COLUMN verified_at TEXT NOT NULL DEFAULT ''`,
+			`DROP INDEX IF EXISTS idx_student_profiles_casdoor_user`,
+			`CREATE INDEX IF NOT EXISTS idx_student_profiles_uid ON student_profiles(uid)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_student_profiles_primary
+			   ON student_profiles(uid) WHERE uid <> '' AND is_primary = 1`,
+			`UPDATE student_profiles SET verified_at = last_login_at WHERE verified_at = ''`,
+		},
+	},
 }
 
 // Migrate 按版本号顺序执行建表语句，已执行的版本会跳过。

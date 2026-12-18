@@ -95,7 +95,7 @@ func buildSeed(cfg config.SettingsSeed) map[string]string {
 		KeySMTPPassword:          cfg.SMTPPassword,
 		KeySMTPFrom:              cfg.SMTPFrom,
 		KeySMTPMockEnabled:       "false",
-		KeySessionTTLHours:       "12",
+		KeySessionTTLHours:       "2",
 		KeyEmailCodeTTLMinutes:   "10",
 		KeyEmailCodeMaxAttempts:  "5",
 		KeyEmailCodeCooldownSecs: "60",

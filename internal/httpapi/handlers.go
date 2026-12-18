@@ -14,6 +14,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -54,6 +55,7 @@ type Handlers struct {
 	sender     Mailer
 	schoolAuth *schoolauth.Validator
 	cache      *cache.Cache
+	bindLocks  sync.Map
 	startedAt  time.Time
 }
 
@@ -169,49 +171,108 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 	email := studentID + h.settings.EmailSuffix(ctx)
 	displayName := pickDisplayName(result.Attributes, studentID)
 
-	// 账号归并：该学号若已关联账号中心账号（例如微信注册后用教育邮箱绑定得到的
-	// user_qs38p7），一律复用该账号，绝不按学号再建一个，否则同一学生会分裂成两个账号。
-	casdoorUser := studentID
-	if existing, lookupErr := h.store.GetProfile(ctx, studentID); lookupErr == nil {
-		if bound := strings.TrimSpace(existing.CasdoorUser); bound != "" {
-			casdoorUser = bound
+	// 携带待补认证令牌访问时，直接把该账号绑定到本次票据的学号。
+	var pendingUID, pendingCasdoor string
+	if raw := bearerToken(c.GetHeader("Authorization")); raw != "" {
+		if claims, parseErr := h.tokens.Parse(raw); parseErr == nil && claims.Role == auth.RolePending {
+			pendingUID = claims.UID
+			pendingCasdoor = claims.CasdoorUser
 		}
-	} else if !errors.Is(lookupErr, store.ErrProfileNotFound) {
+	}
+	if pendingCasdoor != "" {
+		outcome, bindErr := h.bindStudent(ctx, bindRequest{
+			UID: pendingUID, CasdoorUser: pendingCasdoor, StudentID: studentID,
+			Provider: store.ProviderCampusPassword, VerifiedBy: identity.VerifiedBySchoolAuth,
+			Email: email, SchoolAccount: result.StudentID,
+		})
+		if bindErr != nil {
+			h.respondBindError(c, bindErr)
+			return
+		}
+		h.registerDevice(ctx, c, studentID, device)
+		token, expiresAt, issueErr := h.issueBoundSession(ctx, outcome.UID, studentID, outcome.CasdoorUser)
+		if issueErr != nil {
+			h.internalError(c, "签发登录态失败", issueErr)
+			return
+		}
+		h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", outcome.Created))
+		respondOK(c, campusLoginResponse{
+			Token:            token,
+			TokenType:        "Bearer",
+			ExpiresAt:        expiresAt,
+			IsNewUser:        outcome.Created,
+			Student:          h.studentView(outcome.Profile, h.roleOf(studentID)),
+			AccountCenterURL: h.accountCenterURL(),
+		})
+		return
+	}
+
+	// 常规未登录态：先看该学号是否已有档案与归属账号，命中则复用原账号。
+	existing, lookupErr := h.store.GetProfile(ctx, studentID)
+	if lookupErr != nil && !errors.Is(lookupErr, store.ErrProfileNotFound) {
 		h.internalError(c, "读取学生档案失败", lookupErr)
 		return
 	}
-
-	created, _, err := h.identity.EnsureStudent(ctx, identity.Student{
-		StudentID:   studentID,
-		CasdoorUser: casdoorUser,
-		Email:       email,
-		DisplayName: displayName,
-		Tag:         identity.VerifiedTag,
-	})
-	if err != nil {
-		h.log.Error("同步账号中心失败",
-			"student_id", studentID,
-			"error", err.Error(),
-			"request_id", c.GetString(contextRequestID),
-		)
-		respondError(c, http.StatusBadGateway, codeUpstreamFailed, "账号中心暂时不可用，请稍后重试")
-		return
+	if existing != nil {
+		h.ensureProfileUID(ctx, existing)
 	}
 
-	profile, _, err := h.store.UpsertProfile(ctx, studentID, result.StudentID, email, casdoorUser)
-	if err != nil {
-		if errors.Is(err, store.ErrCasdoorUserBound) {
-			respondError(c, http.StatusConflict, codeConflict, "该账号中心账号已绑定其他学号")
+	newAccount := false
+	accountName := studentID
+	var accountUID string
+	if existing != nil && existing.UID != "" {
+		accountUID = existing.UID
+		if strings.TrimSpace(existing.CasdoorUser) != "" {
+			accountName = existing.CasdoorUser
+		} else if owner, ownerErr := h.store.GetUser(ctx, accountUID); ownerErr == nil && owner.CasdoorUser != "" {
+			accountName = owner.CasdoorUser
+		}
+	} else {
+		// 该学号尚无归属账号：确保账号中心账号存在，没有才按学号新建。
+		created, _, ensureErr := h.identity.EnsureStudent(ctx, identity.Student{
+			StudentID:   studentID,
+			CasdoorUser: studentID,
+			Email:       email,
+			DisplayName: displayName,
+			Tag:         identity.VerifiedTag,
+		})
+		if ensureErr != nil {
+			h.log.Error("同步账号中心失败",
+				"student_id", studentID,
+				"error", ensureErr.Error(),
+				"request_id", c.GetString(contextRequestID),
+			)
+			respondError(c, http.StatusBadGateway, codeUpstreamFailed, "账号中心暂时不可用，请稍后重试")
 			return
 		}
-		h.internalError(c, "写入学生档案失败", err)
+		newAccount = created
+		account, accountErr := h.lookupAccount(ctx, accountName)
+		if accountErr != nil {
+			h.log.Error("读取账号标识失败",
+				"student_id", studentID,
+				"error", accountErr.Error(),
+				"request_id", c.GetString(contextRequestID),
+			)
+			respondError(c, http.StatusBadGateway, codeUpstreamFailed, "账号中心暂时不可用，请稍后重试")
+			return
+		}
+		accountUID = account.ID
+	}
+
+	outcome, bindErr := h.bindStudent(ctx, bindRequest{
+		UID: accountUID, CasdoorUser: accountName, StudentID: studentID,
+		Provider: store.ProviderCampusPassword, VerifiedBy: identity.VerifiedBySchoolAuth,
+		Email: email, EmailVerified: existing != nil && existing.EmailVerified, SchoolAccount: result.StudentID,
+	})
+	if bindErr != nil {
+		h.respondBindError(c, bindErr)
 		return
 	}
 
 	// 档案写入成功后登记本次登录设备；失败只告警，不影响登录结果。
 	h.registerDevice(ctx, c, studentID, device)
 
-	token, expiresAt, err := h.issueSession(ctx, studentID, casdoorUser)
+	token, expiresAt, err := h.issueBoundSession(ctx, outcome.UID, studentID, outcome.CasdoorUser)
 	if err != nil {
 		h.internalError(c, "签发登录态失败", err)
 		return
@@ -220,13 +281,13 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 	response := campusLoginResponse{
 		Token:            token,
 		TokenType:        "Bearer",
-		ExpiresAt:        expiresAt.Format(time.RFC3339),
-		IsNewUser:        created,
-		Student:          h.studentView(profile, h.roleOf(studentID)),
+		ExpiresAt:        expiresAt,
+		IsNewUser:        newAccount,
+		Student:          h.studentView(outcome.Profile, h.roleOf(studentID)),
 		AccountCenterURL: h.accountCenterURL(),
 	}
 
-	h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", created))
+	h.writeAudit(ctx, "campus_login", studentID, clientIP(c), fmt.Sprintf("new_user=%t", newAccount))
 
 	respondOK(c, response)
 }
@@ -558,17 +619,14 @@ func (h *Handlers) confirmEmailCode(c *gin.Context) {
 		return
 	}
 
-	casdoorUser := c.GetString(contextCasdoorUser)
-	if casdoorUser == "" {
-		casdoorUser = studentID
-	}
+	sessionCasdoor := strings.TrimSpace(c.GetString(contextCasdoorUser))
 
 	if !pending {
 		if err := h.store.MarkEmailVerified(ctx, studentID, record.Email); err != nil {
 			h.internalError(c, "更新邮箱验证状态失败", err)
 			return
 		}
-		synced := h.markVerified(ctx, casdoorUser, studentID, identity.VerifiedByEduEmail)
+		synced := h.markVerified(ctx, firstNonEmpty(sessionCasdoor, studentID), studentID, identity.VerifiedByEduEmail)
 		h.writeAudit(ctx, "email_verified", studentID, clientIP(c), "email="+maskEmail(record.Email))
 		respondOK(c, confirmEmailResponse{
 			EmailVerified: true,
@@ -578,43 +636,37 @@ func (h *Handlers) confirmEmailCode(c *gin.Context) {
 		return
 	}
 
-	if c.GetString(contextCasdoorUser) == "" {
+	if sessionCasdoor == "" {
 		respondError(c, http.StatusUnauthorized, codeUnauthorized, "登录状态已失效，请重新登录")
 		return
 	}
 
-	profile, _, err := h.store.BindStudentIdentity(ctx, store.BindingInput{
-		StudentID:     studentID,
-		CasdoorUser:   casdoorUser,
-		Email:         record.Email,
-		EmailVerified: true,
+	outcome, bindErr := h.bindStudent(ctx, bindRequest{
+		UID: c.GetString(contextUID), CasdoorUser: sessionCasdoor, StudentID: studentID,
+		Provider: store.ProviderEduEmail, VerifiedBy: identity.VerifiedByEduEmail,
+		Email: record.Email, EmailVerified: true,
 	})
-	if err != nil {
-		if errors.Is(err, store.ErrCasdoorUserBound) {
-			h.writeAudit(ctx, "email_bind_conflict", studentID, clientIP(c), "casdoor_user="+casdoorUser)
-			respondError(c, http.StatusConflict, codeConflict, "该账号中心账号已绑定其他学号")
-			return
-		}
-		h.internalError(c, "写入学号绑定失败", err)
+	if bindErr != nil {
+		h.writeAudit(ctx, "email_bind_conflict", studentID, clientIP(c), "casdoor_user="+sessionCasdoor)
+		h.respondBindError(c, bindErr)
 		return
 	}
 
-	synced := h.markVerified(ctx, casdoorUser, studentID, identity.VerifiedByEduEmail)
-	token, expiresAt, err := h.issueSession(ctx, studentID, casdoorUser)
-	if err != nil {
-		h.internalError(c, "签发登录态失败", err)
+	token, sessionExpiresAt, issueErr := h.issueBoundSession(ctx, outcome.UID, studentID, outcome.CasdoorUser)
+	if issueErr != nil {
+		h.internalError(c, "签发登录态失败", issueErr)
 		return
 	}
 
-	view := h.studentView(profile, h.roleOf(studentID))
+	view := h.studentView(outcome.Profile, h.roleOf(studentID))
 	h.writeAudit(ctx, "email_bound", studentID, clientIP(c), "email="+maskEmail(record.Email))
 	respondOK(c, confirmEmailResponse{
 		EmailVerified: true,
 		Email:         maskEmail(record.Email),
-		CasdoorSynced: synced,
+		CasdoorSynced: outcome.Synced,
 		Token:         token,
 		TokenType:     "Bearer",
-		ExpiresAt:     expiresAt.Format(time.RFC3339),
+		ExpiresAt:     sessionExpiresAt,
 		Student:       &view,
 	})
 }

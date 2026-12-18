@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -26,12 +27,14 @@ type verifyResponse struct {
 }
 
 // verifySchoolTicket 用学校票据补认证。
-// 已绑定会话用于复核，待补认证会话用于建立学号与账号中心账号的绑定。
+// 待补认证会话用于建立学号与账号的绑定；已绑定会话用不同学号核验时视为升学，
+// 把新学号设为主学籍并归档原学籍。
 func (h *Handlers) verifySchoolTicket(c *gin.Context) {
 	ctx := c.Request.Context()
 	role := c.GetString(contextRole)
 	sessionStudentID := c.GetString(contextStudentID)
 	sessionCasdoorUser := c.GetString(contextCasdoorUser)
+	sessionUID := c.GetString(contextUID)
 
 	if allowed, _ := h.hit("verifycas:"+clientIP(c), maxLoginPerMinute, time.Minute); !allowed {
 		respondError(c, http.StatusTooManyRequests, codeRateLimited, "请求过于频繁，请稍后再试")
@@ -78,13 +81,6 @@ func (h *Handlers) verifySchoolTicket(c *gin.Context) {
 		return
 	}
 
-	// 已绑定会话的票据必须与当前学号一致，避免用他人票据改写绑定关系。
-	if role != auth.RolePending && studentID != sessionStudentID {
-		h.writeAudit(ctx, "cas_ticket_mismatch", sessionStudentID, clientIP(c), "票据学号="+studentID)
-		respondError(c, http.StatusForbidden, codeForbidden, "票据对应的学号与当前登录账号不一致")
-		return
-	}
-
 	if err := h.store.ConsumeTicket(ctx, hashTicket(ticket, service), studentID, service, clientIP(c)); err != nil {
 		if errors.Is(err, store.ErrTicketReused) {
 			respondError(c, http.StatusConflict, codeConflict, "该票据已被使用，请重新进入")
@@ -94,70 +90,167 @@ func (h *Handlers) verifySchoolTicket(c *gin.Context) {
 		return
 	}
 
-	casdoorUser := strings.TrimSpace(sessionCasdoorUser)
-	if casdoorUser == "" {
-		casdoorUser = studentID
-	}
-
 	email := studentID + h.settings.EmailSuffix(ctx)
-	// 补认证会话本身已带账号中心账号名，建号时必须沿用它：
-	// 留空会按学号另建账号，微信或 QQ 注册的学生就会分裂成两个账号。
-	if _, _, ensureErr := h.identity.EnsureStudent(ctx, identity.Student{
-		StudentID:   studentID,
-		CasdoorUser: casdoorUser,
-		Email:       email,
-		DisplayName: pickDisplayName(result.Attributes, studentID),
-		Tag:         identity.VerifiedTag,
-	}); ensureErr != nil {
-		h.log.Warn("补认证时补建学生账号失败，继续绑定",
-			"student_id", studentID,
-			"error", ensureErr.Error(),
-			"request_id", c.GetString(contextRequestID),
-		)
-	}
 
-	profile, created, err := h.store.BindStudentIdentity(ctx, store.BindingInput{
-		StudentID:     studentID,
-		CasdoorUser:   casdoorUser,
-		SchoolAccount: result.StudentID,
-		Email:         email,
-	})
-	if err != nil {
-		if errors.Is(err, store.ErrCasdoorUserBound) {
-			h.writeAudit(ctx, "cas_ticket_conflict", studentID, clientIP(c), "casdoor_user="+casdoorUser)
-			respondError(c, http.StatusConflict, codeConflict, "该账号中心账号已绑定其他学号")
+	// 待补认证会话：票据即绑定凭证。
+	if role == auth.RolePending {
+		outcome, bindErr := h.bindStudent(ctx, bindRequest{
+			UID: sessionUID, CasdoorUser: sessionCasdoorUser, StudentID: studentID,
+			Provider: store.ProviderCampusPassword, VerifiedBy: identity.VerifiedBySchoolAuth,
+			Email: email, SchoolAccount: result.StudentID,
+		})
+		if bindErr != nil {
+			h.respondBindError(c, bindErr)
 			return
 		}
-		h.internalError(c, "写入学号绑定失败", err)
+		token, expiresAt, issueErr := h.issueBoundSession(ctx, outcome.UID, studentID, outcome.CasdoorUser)
+		if issueErr != nil {
+			h.internalError(c, "签发登录态失败", issueErr)
+			return
+		}
+		h.writeAudit(ctx, "cas_ticket_bound", studentID, clientIP(c), "casdoor_user="+outcome.CasdoorUser)
+		respondOK(c, verifyResponse{
+			Token:         token,
+			TokenType:     "Bearer",
+			ExpiresAt:     expiresAt,
+			Student:       h.studentView(outcome.Profile, h.roleOf(studentID)),
+			CasdoorSynced: outcome.Synced,
+			IsNewUser:     outcome.Created,
+		})
 		return
 	}
 
-	synced := h.markVerified(ctx, casdoorUser, studentID, identity.VerifiedBySchoolAuth)
+	// 已绑定会话：同号是复核，异号是升学换学号。
+	if studentID != sessionStudentID {
+		h.upgradeStudent(ctx, c, sessionUID, sessionStudentID, sessionCasdoorUser, studentID, email, result.StudentID)
+		return
+	}
 
-	token, expiresAt, err := h.issueSession(ctx, studentID, casdoorUser)
+	profile, err := h.store.GetProfile(ctx, studentID)
 	if err != nil {
-		h.internalError(c, "签发登录态失败", err)
+		if errors.Is(err, store.ErrProfileNotFound) {
+			respondError(c, http.StatusNotFound, codeNotFound, "学生档案不存在")
+			return
+		}
+		h.internalError(c, "读取学生档案失败", err)
 		return
 	}
-
+	if err := h.store.RecordProfileLogin(ctx, studentID); err != nil {
+		h.log.Warn("更新登录时间失败", "student_id", studentID, "error", err.Error())
+	}
+	if refreshed, getErr := h.store.GetProfile(ctx, studentID); getErr == nil {
+		profile = refreshed
+	}
+	casdoorUser := firstNonEmpty(h.casdoorAccount(c), profile.CasdoorUser, studentID)
+	synced := h.markVerified(ctx, casdoorUser, studentID, identity.VerifiedBySchoolAuth)
+	token, expiresAt, issueErr := h.issueBoundSession(ctx, firstNonEmpty(sessionUID, profile.UID), studentID, casdoorUser)
+	if issueErr != nil {
+		h.internalError(c, "签发登录态失败", issueErr)
+		return
+	}
 	h.writeAudit(ctx, "cas_ticket_bound", studentID, clientIP(c), "casdoor_user="+casdoorUser)
 	respondOK(c, verifyResponse{
 		Token:         token,
 		TokenType:     "Bearer",
-		ExpiresAt:     expiresAt.Format(time.RFC3339),
+		ExpiresAt:     expiresAt,
 		Student:       h.studentView(profile, h.roleOf(studentID)),
 		CasdoorSynced: synced,
-		IsNewUser:     created,
 	})
 }
 
-// issueSession 按学号签发正式会话，管理员自动带管理角色。
-func (h *Handlers) issueSession(ctx context.Context, studentID, casdoorUser string) (string, time.Time, error) {
-	return h.tokens.IssueSession(auth.Session{
-		StudentID:   studentID,
-		CasdoorUser: casdoorUser,
-		Role:        h.roleOf(studentID),
-	}, h.settings.SessionTTL(ctx))
+// upgradeStudent 处理已登录用户用新学号票据升学：uid 不变，主学号切换，旧学号归档。
+func (h *Handlers) upgradeStudent(ctx context.Context, c *gin.Context, sessionUID, oldStudentID, casdoorUser, newStudentID, email, schoolAccount string) {
+	unlock := h.lockStudent(newStudentID)
+	defer unlock()
+
+	uid := strings.TrimSpace(sessionUID)
+	if uid == "" {
+		if account, err := h.lookupAccount(ctx, casdoorUser); err == nil {
+			uid = account.ID
+		}
+	}
+	if uid == "" {
+		if current, err := h.store.GetProfile(ctx, oldStudentID); err == nil {
+			uid = current.UID
+		}
+	}
+	if uid == "" {
+		h.internalError(c, "解析账号 uid 失败", errors.New("会话缺少 uid 且无法回填"))
+		return
+	}
+
+	if occupied, err := h.store.GetProfile(ctx, newStudentID); err == nil {
+		h.writeAudit(ctx, "upgrade_sid_conflict", oldStudentID, clientIP(c), "new_student_id="+newStudentID)
+		if occupied.UID != uid {
+			respondError(c, http.StatusConflict, codeStudentIDAlreadyBound, "新学号已被其他账号绑定")
+			return
+		}
+		respondError(c, http.StatusConflict, codeStudentIDAlreadyBound, "新学号已绑定")
+		return
+	} else if !errors.Is(err, store.ErrProfileNotFound) {
+		h.internalError(c, "检查新学号占用失败", err)
+		return
+	}
+
+	newProfile, oldProfile, err := h.store.UpgradePrimaryProfile(ctx, uid, newStudentID, email, "master", casdoorUser)
+	if err != nil {
+		if errors.Is(err, store.ErrStudentIDBound) {
+			respondError(c, http.StatusConflict, codeStudentIDAlreadyBound, "新学号已被其他账号绑定")
+			return
+		}
+		if errors.Is(err, store.ErrProfileNotFound) {
+			respondError(c, http.StatusForbidden, codeForbidden, "当前账号没有可升级的学籍档案")
+			return
+		}
+		h.internalError(c, "升级学号失败", err)
+		return
+	}
+
+	synced := true
+	if upgrader, ok := h.identity.(identity.StudentUpgrader); ok {
+		if err := upgrader.RecordStudentUpgrade(ctx, casdoorUser, newStudentID, oldProfile.StudentID); err != nil {
+			synced = false
+			h.log.Warn("同步账号中心升学属性失败",
+				"casdoor_user", casdoorUser,
+				"error", err.Error(),
+			)
+		}
+	} else {
+		synced = false
+	}
+	if err := h.store.AddIdentity(ctx, uid, store.ProviderCampusPassword, newStudentID); err != nil {
+		h.log.Warn("登记新学号登录方式失败", "error", err.Error())
+	}
+	detail, _ := json.Marshal(map[string]any{
+		"old_student_id": oldProfile.StudentID,
+		"new_student_id": newStudentID,
+		"old_status":     oldProfile.Status,
+		"uid":            uid,
+		"school_account": schoolAccount,
+	})
+	_ = h.store.AppendIdentityAudit(ctx, store.IdentityAudit{
+		Action:     store.IdentityActionUpgradeSID,
+		FromUID:    uid,
+		ToUID:      uid,
+		Provider:   store.ProviderCampusPassword,
+		Identifier: newStudentID,
+		StudentID:  newStudentID,
+		DetailJSON: string(detail),
+	})
+
+	token, expiresAt, issueErr := h.issueBoundSession(ctx, uid, newStudentID, casdoorUser)
+	if issueErr != nil {
+		h.internalError(c, "签发登录态失败", issueErr)
+		return
+	}
+	h.writeAudit(ctx, "student_id_upgraded", newStudentID, clientIP(c), "old_student_id="+oldStudentID)
+	respondOK(c, verifyResponse{
+		Token:         token,
+		TokenType:     "Bearer",
+		ExpiresAt:     expiresAt,
+		Student:       h.studentView(newProfile, h.roleOf(newStudentID)),
+		CasdoorSynced: synced,
+	})
 }
 
 // roleOf 返回学号对应的角色。
