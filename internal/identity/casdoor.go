@@ -8,16 +8,20 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
+	"github.com/golang-jwt/jwt/v4"
 	"github.com/njust-store/student-verifier/internal/config"
 )
 
 // CasdoorProvider 通过 Casdoor OpenAPI 管理学生账号。
 type CasdoorProvider struct {
-	client *casdoorsdk.Client
-	org    string
-	logger *slog.Logger
+	client      *casdoorsdk.Client
+	org         string
+	certificate string
+	endpoint    string
+	logger      *slog.Logger
 }
 
 // NewCasdoor 构造 Casdoor 客户端。
@@ -31,10 +35,71 @@ func NewCasdoor(cfg config.Casdoor, logger *slog.Logger) *CasdoorProvider {
 		cfg.Application,
 	)
 	return &CasdoorProvider{
-		client: client,
-		org:    cfg.Organization,
-		logger: logger,
+		client:      client,
+		org:         cfg.Organization,
+		certificate: cfg.Certificate,
+		endpoint:    strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"),
+		logger:      logger,
 	}
+}
+
+// VerifyUserCenterToken 校验梨课程用户中心签发的官方 access_token。
+//
+// 只接受 RS256 签名，要求带 exp 并校验过期时间，iss 必须与配置的账号中心地址一致。
+// 返回的 Account 以令牌内的用户 Id（id）与账号名（name）为准，本方法不查账号中心。
+func (p *CasdoorProvider) VerifyUserCenterToken(_ context.Context, rawToken string) (*Account, error) {
+	rawToken = strings.TrimSpace(rawToken)
+	if rawToken == "" {
+		return nil, errors.New("用户中心令牌不能为空")
+	}
+	if strings.TrimSpace(p.certificate) == "" {
+		return nil, errors.New("未配置用户中心验签证书")
+	}
+
+	claims := &casdoorsdk.Claims{}
+	token, err := jwt.ParseWithClaims(rawToken, claims, func(t *jwt.Token) (any, error) {
+		if t.Method.Alg() != jwt.SigningMethodRS256.Alg() {
+			return nil, fmt.Errorf("不支持的用户中心令牌签名算法: %s", t.Method.Alg())
+		}
+		return jwt.ParseRSAPublicKeyFromPEM([]byte(p.certificate))
+	})
+	if err != nil || token == nil || !token.Valid {
+		return nil, fmt.Errorf("用户中心令牌验签失败: %w", err)
+	}
+	if claims.ExpiresAt == nil || time.Now().After(claims.ExpiresAt.Time.Add(30*time.Second)) {
+		return nil, errors.New("用户中心令牌缺少有效期或已过期")
+	}
+	if !sameUserCenterIssuer(claims.Issuer, p.endpoint) {
+		return nil, fmt.Errorf("用户中心令牌签发者不匹配: %s", claims.Issuer)
+	}
+	if claims.IsRefreshToken() {
+		return nil, errors.New("只接受用户中心访问令牌")
+	}
+	uid := strings.TrimSpace(claims.Id)
+	name := strings.TrimSpace(claims.Name)
+	if uid == "" || name == "" {
+		return nil, errors.New("用户中心令牌缺少账号标识")
+	}
+	return &Account{
+		ID:          uid,
+		Name:        name,
+		DisplayName: claims.DisplayName,
+		Email:       claims.Email,
+		Tag:         claims.Tag,
+		Properties:  claims.Properties,
+		WeChat:      claims.WeChat,
+		QQ:          claims.QQ,
+	}, nil
+}
+
+// sameUserCenterIssuer 比较令牌 iss 与配置的账号中心地址，忽略末尾斜杠与大小写。
+func sameUserCenterIssuer(issuer, endpoint string) bool {
+	issuer = strings.TrimRight(strings.TrimSpace(issuer), "/")
+	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if issuer == "" || endpoint == "" {
+		return false
+	}
+	return strings.EqualFold(issuer, endpoint)
 }
 
 // EnsureStudent 在 Casdoor 中确保该学号账号存在。

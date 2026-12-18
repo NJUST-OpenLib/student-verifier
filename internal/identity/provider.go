@@ -65,6 +65,13 @@ type OAuthProvider interface {
 	ExchangeCode(ctx context.Context, code string) (*Account, error)
 }
 
+// UserCenterTokenVerifier 校验梨课程用户中心签发的官方访问令牌。
+// 客户端直接走 PKCE 拿到官方令牌后，可把令牌交给本服务确认其 uid，
+// 用于校园票据登录时的账号绑定或合并。
+type UserCenterTokenVerifier interface {
+	VerifyUserCenterToken(ctx context.Context, rawToken string) (*Account, error)
+}
+
 // AccountMerger 抽象合并账号时对账号中心账号的改绑操作。
 // 所有方法只改账号字段，不删除账号本身的能力由 DeleteAccount 单独提供。
 type AccountMerger interface {

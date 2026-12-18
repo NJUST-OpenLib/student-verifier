@@ -171,17 +171,38 @@ func (h *Handlers) campusLogin(c *gin.Context) {
 	email := studentID + h.settings.EmailSuffix(ctx)
 	displayName := pickDisplayName(result.Attributes, studentID)
 
-	// 携带待补认证令牌访问时，直接把该账号绑定到本次票据的学号。
-	var pendingUID, pendingCasdoor string
+	// 当前账号提示：优先本地待补认证令牌，其次用户中心官方访问令牌。
+	// 携带任一凭证时直接把该账号绑定到本次票据的学号；两者同时出现时以本地令牌为准。
+	var currentUID, currentCasdoor string
 	if raw := bearerToken(c.GetHeader("Authorization")); raw != "" {
 		if claims, parseErr := h.tokens.Parse(raw); parseErr == nil && claims.Role == auth.RolePending {
-			pendingUID = claims.UID
-			pendingCasdoor = claims.CasdoorUser
+			currentUID = claims.UID
+			currentCasdoor = claims.CasdoorUser
 		}
 	}
-	if pendingCasdoor != "" {
+	if currentCasdoor == "" {
+		if centerToken := strings.TrimSpace(c.GetHeader("X-UserCenter-Token")); centerToken != "" {
+			verifier, ok := h.identity.(identity.UserCenterTokenVerifier)
+			if !ok {
+				respondError(c, http.StatusBadGateway, codeUpstreamFailed, "当前部署未启用用户中心令牌校验")
+				return
+			}
+			account, verifyErr := verifier.VerifyUserCenterToken(ctx, centerToken)
+			if verifyErr != nil {
+				h.log.Warn("用户中心官方令牌校验失败",
+					"error", verifyErr.Error(),
+					"request_id", c.GetString(contextRequestID),
+				)
+				respondError(c, http.StatusUnauthorized, codeUnauthorized, "用户中心登录状态已失效，请重新登录")
+				return
+			}
+			currentUID = account.ID
+			currentCasdoor = account.Name
+		}
+	}
+	if currentCasdoor != "" {
 		outcome, bindErr := h.bindStudent(ctx, bindRequest{
-			UID: pendingUID, CasdoorUser: pendingCasdoor, StudentID: studentID,
+			UID: currentUID, CasdoorUser: currentCasdoor, StudentID: studentID,
 			Provider: store.ProviderCampusPassword, VerifiedBy: identity.VerifiedBySchoolAuth,
 			Email: email, SchoolAccount: result.StudentID,
 		})
