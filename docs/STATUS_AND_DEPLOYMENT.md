@@ -1,101 +1,140 @@
-# 系统建设现状、接入可行性与服务端部署说明
+# 学籍认证服务现状与部署说明
 
-编写日期：2026-12-16
-范围：学籍认证服务（本仓库 `student-verifier`）、梨课程客户端（`F:/Github/schedule`）、梨课程用户中心（Casdoor）配置前提、服务端部署方法。
-本次只做本机测试，不部署服务端，不改动线上任何配置。
+更新日期：2026-12-18
+适用版本：0.6.1
+覆盖范围：学籍认证服务（`student-verifier`，线上 `https://verify.njust.store`）、梨课程客户端账号中心（`F:/Github/schedule`）、梨课程用户中心（Casdoor，`https://auth2.njust.store`）的配置项、线上部署事实与待办事项。
 
-术语沿用 `PROMPT.md`：学校系统指 `https://ids.njust.edu.cn`，梨课程用户中心指 `https://auth2.njust.store`，学籍认证服务指本仓库（线上地址 `https://verify.njust.store`），第三方校园应用指食堂点评等业务应用。
+术语沿用 `PROMPT.md`：学校系统指 `https://ids.njust.edu.cn`，梨课程用户中心指 `https://auth2.njust.store`，学籍认证服务指本仓库，第三方校园应用指食堂点评等业务应用。
 
 ## 1. 结论
 
-### 1.1 建设现状
-
-1. 服务端代码、测试、内嵌前端、部署配置三件套（systemd 单元、Caddyfile 示例、部署说明）均已就位，版本 0.5.0（提交 `2e9c939`）。
-2. 客户端（Flutter Web 与桌面、移动端）已完成账号中心模块、登录页入口、设置页账号卡片、Web 端授权回调捕获与破冰拦截，账号中心相关文件已入库。
-3. 服务端本机验收：`gofmt -l` 无输出，`go vet ./...` 无输出，`go test ./...` 顶层用例 108 条全部通过，仓库自带联调脚本 77 项通过、0 项失败、2 项按只读约束跳过。
-4. 客户端复核：账号中心相关的 16 个文件静态分析无告警，Web 端 Release 构建成功（2026-12-12 验证）。
-5. 本地全链路联动：用本地模拟上游代替学校系统与用户中心，真实进程走完建号、设密、浏览器授权、待补认证、票据绑定与账号归并，25 项全部通过（见 6.7 节）。
-
-### 1.2 能否完成接入
-
-代码层面已经具备接入条件。截至 2026-12-17，第一、第二处均已修复，只剩第三处 Casdoor 后台配置待完成。
-
-| 编号 | 问题 | 实测现象 | 影响 |
-| --- | --- | --- | --- |
-| 1 | 跨域只允许单一来源 | 修复前 `OPTIONS /api/user/profile` 带 `Origin: https://course.njust.store` 时响应没有任何 `Access-Control-Allow-*` 头 | Flutter Web 从 `course.njust.store` 直连 `verify.njust.store` 会被浏览器拦截。2026-12-17 已修复：新增引导配置 `ALLOWED_ORIGINS`，`corsMiddleware` 按来源列表匹配 |
-| 2 | 建号票据的 `service` 填成了 verify 自己的地址 | `POST /api/auth/campus-login` 传 `service=https://verify.njust.store/api/auth/campus-login` 返回 400「service 域名 verify.njust.store 不在白名单内」；且学校系统只为校内已登记的业务地址发票，该地址连票都换不出 | 客户端登录后的静默建号必定失败。2026-12-17 已把客户端常量改为 `https://ehall2.njust.edu.cn/login` |
-| 3 | Casdoor `app_course` 配置未登记 | 属于后台配置，本次未操作 | 客户端 PKCE 取官方令牌、账号中心登录的授权码往返无法完成 |
-
-处理过程见第 5.2 节，部署前待办见第 8 节。这三项处理完后，Web 端与移动端可按第 6 节的方法逐条复测。
-
-### 1.3 部署方式
-
-单台 Linux 主机，systemd 托管 Go 静态二进制，Caddy 终止 TLS 并反向代理到本机 8080 端口，SQLite 单文件保存数据，前端页面经 `go:embed` 内嵌在二进制里。完整步骤见第 7 节，配套文件在 `deploy/` 目录。
+1. 服务端 0.6.1 已部署在 `110.40.210.215`，进程只监听 `127.0.0.1:5505`，由该机 AcePanel 站点 `verify_njust_store` 的 nginx 反向代理对外提供 HTTPS，证书为 Let's Encrypt。
+2. 数据迁移到 v4：引入 `uid` 账号主键、身份映射、身份审计三张表，`student_profiles` 增量扩展五列；存量档案的 `uid` 已回填。
+3. 账号模型已收敛为“学号唯一、账号可合并”：登录查询不再把账号名当学号；未绑定账号只能拿到 `bind_only` 会话；学号被其他账号占用时按规则拦截或合并；已登录用户用新学号票据核验按升学处理。
+4. 校园直登 `POST /api/auth/campus-login` 支持两种当前账号凭证：本地待补认证 `Authorization` 与用户中心官方访问令牌 `X-UserCenter-Token`，前者优先。
+5. 客户端已完成适配并提交（`c5a39aad`、`d72d8c9a`、`980bf817`），包括原生回调路径 `likecheng://oauth/account`、两种令牌请求头、待补认证不提前返回、引导弹窗关闭条件。仍需重新构建并发布 Web 包与 APK 后才能在线上生效。
+6. 服务端测试当前为 `go test ./...` 顶层 133 条通过、0 条失败；本地模拟上游的全链路脚本 27 项通过。
 
 ## 2. 系统组成与边界
 
 | 组件 | 地址 | 职责 | 代码位置 |
 | --- | --- | --- | --- |
 | 学校系统 | `https://ids.njust.edu.cn/authserver` | 统一身份认证，签发与核销一次性票据 | 第三方，不在本仓库 |
-| 学籍认证服务 | `https://verify.njust.store` | 核销学校票据，经 Casdoor 管理 API 建号与回写学籍属性，提供补认证、站内设密、昵称、登录记录、设备登记 | 本仓库 |
-| 梨课程用户中心 | `https://auth2.njust.store` | Casdoor，全生态唯一账号与单点登录中心 | 独立部署，本服务只经 OpenAPI 读写 |
-| 梨课程客户端 | `https://course.njust.store`（Web）与原生应用 | 登录学校系统换取票据，调本服务建号，另走 PKCE 取官方令牌 | `F:/Github/schedule` |
-| 第三方校园应用 | 各自域名 | 只接用户中心，按标准 OIDC 解析 JWT 中的 `tag` 与 `properties.student_id` | 各自仓库 |
+| 学籍认证服务 | `https://verify.njust.store` | 核销学校票据；经 Casdoor 管理 API 建号、合并与回写学籍属性；提供补认证、设密、昵称、登录记录、设备登记；提供网页端用户中心 | 本仓库 |
+| 梨课程用户中心 | `https://auth2.njust.store` | Casdoor，全生态唯一账号与单点登录中心，签发 OAuth/OIDC 官方令牌 | 独立部署，本服务只经管理 API 读写 |
+| 梨课程客户端 | `https://course.njust.store`（Web）与原生应用 | 登录学校系统换取票据，调本服务完成绑定；另走 PKCE 获取官方令牌；打开第三方应用时携带令牌 | `F:/Github/schedule` |
+| 第三方校园应用 | 各自域名 | 只认用户中心，按标准 OIDC 解析令牌中的 `tag` 与 `properties` | 各自仓库 |
 
-四条边界：
+边界约束：
 
-1. 第三方应用只认用户中心，不调用学籍认证服务的任何运行时接口。
+1. 第三方应用只认用户中心，不调用学籍认证服务的运行时接口。
 2. 学籍认证服务不签发官方令牌，`campus-login` 只返回本服务会话令牌。
-3. 官方 `access_token` 与 `refresh_token` 由客户端用 Authorization Code + PKCE 自行取得与刷新。
+3. 官方 `access_token` 与 `refresh_token` 由客户端用 Authorization Code 加 PKCE 自行获取与刷新。
 4. 学籍属性只从用户中心签发的 JWT 载荷读取，`/api/userinfo` 不含 `tag` 与 `properties`。
+5. 客户端向学校系统申请票据使用的 `service` 只能是校内已登记业务地址，当前取 `https://ehall2.njust.edu.cn/login`；不得使用 `verify.njust.store` 自身地址。
 
-## 3. 服务端建设现状
+## 3. 服务端实现现状
 
 ### 3.1 技术栈
 
-Go 1.26.0（本机为 windows/386）、Gin、modernc.org/sqlite（纯 Go 驱动，无 CGO）、casdoor-go-sdk、go-cache、godotenv、golang-jwt/jwt/v5（HS256）。
+Go 1.26.0（开发机为 windows/386，线上产物为 linux/amd64）、Gin、modernc.org/sqlite（纯 Go 驱动，无 CGO）、casdoor-go-sdk、go-cache、godotenv、golang-jwt/jwt/v5（本地会话 HS256）、golang-jwt/jwt/v4（仅在官方令牌验签中与 SDK 的 Claims 类型配合使用）。
 
-### 3.2 接口清单
+### 3.2 数据模型与迁移
 
-共 21 条路由。统一响应体为 `{"ok":true,"data":...}` 或 `{"ok":false,"error":{"code":"...","message":"..."}}`，鉴权头为 `Authorization: Bearer <token>`。
+当前最大迁移版本为 4。`schema_migrations` 记录已执行版本，启动时自动执行未应用的迁移。
 
-| 方法 | 路径 | 鉴权 | 状态 |
+账号相关表（迁移 v4 新增）：
+
+| 表 | 关键字段 | 说明 |
+| --- | --- | --- |
+| `users` | `uid` 主键，`casdoor_user` 唯一（非空时），`status`，`merged_into` | `uid` 直接取账号中心用户内部 Id（OIDC 令牌 `sub`）；`status` 取值 `pending_verify`、`active`、`merged`、`disabled` |
+| `user_identities` | `uid`，`provider`，`identifier`，`UNIQUE(provider, identifier)` | `provider` 取值 `wechat`、`qq`、`campus_password`、`edu_email` |
+| `identity_audit_logs` | `action`，`from_uid`，`to_uid`，`provider`，`identifier`，`student_id`，`detail_json` | `action` 取值 `bind`、`merge`、`upgrade_sid`、`unbind`、`clean_pending`；`detail_json` 保存合并前凭证备份 |
+
+`student_profiles` 保留原有列与 `student_id` 主键，追加五列：
+
+| 列 | 默认值 | 说明 |
+| --- | --- | --- |
+| `uid` | 空字符串 | 所属账号，同一学号只有一条记录 |
+| `is_primary` | 1 | 同一 `uid` 仅一条主档案，由部分唯一索引 `idx_student_profiles_primary` 约束 |
+| `stage` | `undergraduate` | 升学时新档案记录阶段，例如 `master` |
+| `status` | `active` | 取值 `active`、`graduated`；升学后旧档案置为 `graduated` |
+| `verified_at` | 空字符串 | 核验时间，迁移时以 `last_login_at` 回填 |
+
+原 `student_profiles.casdoor_user` 的唯一索引已删除，唯一性由 `users.casdoor_user` 的部分唯一索引承担，因为同一账号在升学后会在多条档案中出现。
+
+其余既有表保持不变：`system_settings`、`campus_tickets`、`email_verifications`、`audit_logs`、`student_devices`。
+
+### 3.3 接口清单
+
+共 21 条路由。统一响应体为 `{"ok":true,"data":...}` 或 `{"ok":false,"error":{"code":"...","message":"..."}}`。
+
+| 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/healthz` | 无 | 已实现，含数据库连通性 |
-| GET | `/` | 无 | 已实现，返回内嵌前端页面 |
-| POST | `/api/auth/campus-login` | 无 | 已实现，核销票据、建号或归并账号、回写属性、签发本地会话 |
-| GET | `/api/auth/login-url` | 无 | 已实现，返回账号中心授权地址 |
-| GET | `/api/auth/callback` | 无 | 已实现，校验 state、换取账号名、302 带一次性换取码 |
-| POST | `/api/auth/oauth-exchange` | 无 | 已实现，用换取码换本地会话 |
-| GET | `/api/user/profile` | 任意会话 | 已实现，档案、账号资料、绑定状态 |
-| POST | `/api/user/nickname` | 任意会话 | 已实现，改昵称并写回用户中心 |
-| GET | `/api/user/login-history` | 任意会话 | 已实现，最近登录与认证记录 |
-| POST | `/api/user/set-password` | 学生 | 已实现，免旧密码设密 |
-| GET | `/api/user/devices` | 学生 | 已实现 |
-| POST | `/api/user/devices` | 学生 | 已实现 |
-| DELETE | `/api/user/devices/:id` | 学生 | 已实现 |
-| POST | `/api/verify/school/ticket` | 任意会话 | 已实现，票据补认证 |
-| POST | `/api/verify/email/send` | 任意会话 | 已实现，向本人教育邮箱发码 |
-| POST | `/api/verify/email/confirm` | 任意会话 | 已实现，校验验证码并绑定学号 |
-| GET | `/api/admin/settings` | 管理员 | 已实现 |
-| PUT | `/api/admin/settings` | 管理员 | 已实现，批量热更新 |
-| GET | `/api/admin/settings/catalog` | 管理员 | 已实现 |
-| POST | `/api/admin/settings/smtp-test` | 管理员 | 已实现 |
-| GET | `/api/admin/overview` | 管理员 | 已实现 |
+| GET | `/healthz` | 公开 | 健康检查，含数据库连通性与版本号 |
+| GET | `/` | 公开 | 内嵌前端页面 |
+| POST | `/api/auth/campus-login` | 公开 | 核销学校票据，绑定、合并或新建账号；可选携带 `Authorization: Bearer <pending 令牌>` 或 `X-UserCenter-Token` |
+| GET | `/api/auth/login-url` | 公开 | 返回用户中心授权地址，带 state |
+| GET | `/api/auth/callback` | 公开 | 校验 state，用授权码换取账号信息，302 回跳并带一次性换取码 |
+| POST | `/api/auth/oauth-exchange` | 公开 | 用一次性换取码换本服务会话 |
+| GET | `/api/user/profile` | 任意会话 | 返回档案、账号资料与绑定状态；待补认证会话可读 |
+| POST | `/api/user/nickname` | 学生 | 修改昵称并写回用户中心 |
+| GET | `/api/user/login-history` | 学生 | 最近登录与认证记录 |
+| POST | `/api/user/set-password` | 学生 | 免旧密码设置独立密码 |
+| GET | `/api/user/devices` | 学生 | 设备列表 |
+| POST | `/api/user/devices` | 学生 | 登记或更新设备 |
+| DELETE | `/api/user/devices/:id` | 学生 | 删除设备 |
+| POST | `/api/verify/school/ticket` | 任意会话 | 待补认证会话提交票据绑定学号；已绑定会话提交不同学号视为升学 |
+| POST | `/api/verify/email/send` | 任意会话 | 向本人教育邮箱发送验证码 |
+| POST | `/api/verify/email/confirm` | 任意会话 | 校验验证码并绑定学号 |
+| GET | `/api/admin/settings` | 管理员 | 读取运行期配置，密码类字段脱敏 |
+| PUT | `/api/admin/settings` | 管理员 | 批量热更新配置 |
+| GET | `/api/admin/settings/catalog` | 管理员 | 配置项元数据与取值范围 |
+| POST | `/api/admin/settings/smtp-test` | 管理员 | 发送测试邮件 |
+| GET | `/api/admin/overview` | 管理员 | 学生数、审计事件等概览 |
 
-鉴权列中，任意会话包含未绑定学号的待补认证会话（`pending`）；学生指已完成学号绑定；管理员指学号在 `ADMIN_STUDENT_IDS` 中的会话。项目明确不提供 `sso/ticket`、`sso/exchange` 一类第二套认证接口，实测 `POST /api/auth/sso/ticket` 返回 404。
+鉴权说明：任意会话包含 `pending` 角色且 `scope=bind_only` 的待补认证会话；学生指已完成学号绑定且 `scope=full` 的会话，由 `studentRequired` 中间件校验；管理员指学号在 `ADMIN_STUDENT_IDS` 中的会话。`bind_only` 会话访问学生接口返回 403 `NEED_BIND_STUDENT_ID`。项目不提供 `sso/ticket`、`sso/exchange` 一类第二套认证接口。
 
-### 3.3 配置分层
+### 3.4 账号、令牌与绑定规则
+
+1. 本地会话 JWT 声明包含 `sid`、`uid`、`role`、`scope`、`cau`，`sub` 取 `uid`（无 `uid` 时退回学号或账号名）。`role=pending` 只能配 `scope=bind_only`，正式角色只能配 `scope=full`；解析时校验作用域与角色匹配。旧令牌没有 `uid`、`scope` 字段时按正式会话兼容，过期前仍可用。
+2. `oauthExchange` 只按 `user_identities`（微信、QQ 标识）与 `users`（账号中心用户 Id、账号名）查找归属账号，删除把账号名当学号查档案的兜底。未命中则建立 `pending_verify` 记录并签发 `bind_only` 会话；命中 `merged` 记录时沿 `merged_into` 跳转；命中 `active` 且有主档案时签发正式会话。
+3. `campus-login` 的当前账号识别顺序：
+   - 先解析本地 `Authorization` 中的 `pending` 会话令牌，有效则以其 `uid` 与账号名作为当前账号。
+   - 本地令牌无效或不存在时，读取 `X-UserCenter-Token`，通过 `VerifyUserCenterToken` 验签：仅接受 RS256，要求带 `exp` 并校验过期（允许 30 秒偏差），`iss` 与配置的账号中心地址归一化比对，拒绝 `refresh-token`。验签失败返回 401，不建立任何档案或账号。
+   - 两者都没有时按未登录处理。
+4. `campus-login` 的学号处理：
+   - 当前账号有效时进入统一绑定流程，把该账号绑定到票据学号。
+   - 未携带当前账号凭证且学号已有档案时，复用档案所属 `uid` 与账号，不按学号另建账号。
+   - 学号空闲且无当前账号时，按学号在用户中心新建账号并绑定，初始密码为随机值，学生不知道。
+5. 统一绑定流程 `bindStudent` 按学号加互斥锁，分两个分支：
+   - 学号空闲：写入主档案，`users.status=active`，回写 `Tag=verified_student`、`IsVerified` 与 `properties.student_id`、`properties.current_student_id`、`properties.verified_by`，写 `bind` 审计。
+   - 学号归属其他 `uid`：目标账号已绑定同类型微信或 QQ 时返回 409 `STUDENT_ID_ALREADY_BOUND`，不覆盖。否则依次执行：写 `merge` 审计备份、撤销临时账号的核验标记与社交绑定、迁移登录方式、把社交绑定写到目标账号、刷新目标账号核验属性、将临时账号标 `merged` 并清空账号名、删除临时账号、异步向学号教育邮箱发送绑定变更提醒。
+6. 已登录正式会话提交不同学号的票据时按升学处理：`uid` 不变，原主档案置 `is_primary=0`、`status=graduated`，新学号建立主档案，写入 `upgrade_sid` 审计，并同步账号属性 `current_student_id` 与 `history_student_ids`。新学号被其他账号占用时返回 409。
+7. 定时任务每小时执行一次：清理过期票据与验证码；清理创建超过 48 小时仍未绑定学号的 `pending_verify` 账号，删除账号中心临时账号并清理本地记录，写 `clean_pending` 审计。
+8. 启动时执行 `BackfillLegacyUIDs`，为缺少 `uid` 的存量档案按账号名回填；若账号中心不可达则跳过本次回填并告警。
+
+### 3.5 配置分层
 
 第一层为引导配置，启动时读取一次，来源为工作目录 `.env` 或 `env/.env`，字段如下：
 
-`APP_ENV`、`PORT`、`LISTEN_HOST`、`PUBLIC_BASE_URL`、`ALLOWED_ORIGINS`、`SQLITE_PATH`、`LOG_LEVEL`、`SESSION_SECRET`、`ADMIN_STUDENT_IDS`、`CASDOOR_ENDPOINT`、`CASDOOR_CLIENT_ID`、`CASDOOR_CLIENT_SECRET`、`CASDOOR_ORGANIZATION_NAME`、`CASDOOR_APPLICATION_NAME`、`CASDOOR_CERTIFICATE`；以及作为运行期配置初始值的 `SCHOOL_AUTH_BASE_URL`、`ALLOWED_SCHOOL_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM`。
+| 字段 | 说明 |
+| --- | --- |
+| `APP_ENV` | `production` 或 `development` |
+| `PORT` | HTTP 监听端口，默认 8080 |
+| `LISTEN_HOST` | 监听地址，默认 `127.0.0.1`，只接受 IP 字面量；由反向代理对外提供服务 |
+| `PUBLIC_BASE_URL` | 对外基地址，含协议、不带结尾斜杠；会自动补入跨域允许来源 |
+| `ALLOWED_ORIGINS` | 逗号分隔的浏览器来源列表，只接受 `scheme://host[:port]`，拒绝路径与通配符 |
+| `SQLITE_PATH` | 数据库路径 |
+| `LOG_LEVEL` | 日志级别 |
+| `SESSION_SECRET` | 本地会话签名密钥，64 位十六进制 |
+| `ADMIN_STUDENT_IDS` | 管理员学号，逗号分隔 |
+| `CASDOOR_ENDPOINT`、`CASDOOR_CLIENT_ID`、`CASDOOR_CLIENT_SECRET`、`CASDOOR_ORGANIZATION_NAME`、`CASDOOR_APPLICATION_NAME`、`CASDOOR_CERTIFICATE` | 账号中心管理接口与证书配置 |
+| `SCHOOL_AUTH_BASE_URL`、`ALLOWED_SCHOOL_HOSTS`、`ALLOWED_EMAIL_SUFFIX`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USER`、`SMTP_PASS`、`SMTP_FROM` | 运行期配置的初始值，仅在 `system_settings` 缺键时写入 |
 
-`ALLOWED_ORIGINS` 为逗号分隔的浏览器来源列表，只写 `scheme://host[:port]`，不接受路径与通配符；不配置时只放行 `PUBLIC_BASE_URL` 自身，`PUBLIC_BASE_URL` 总会被自动补入。
+第二层为 SQLite 的 `system_settings` 表，共 14 个键，只在缺键时用初始值写入，此后通过 `/api/admin/settings` 热更新，改 `.env` 不再生效：
 
-第二层为 SQLite 的 `system_settings` 表，共 14 个键，只在缺少时用引导配置写入一次，此后通过 `/api/admin/settings` 热更新，改 `.env` 不再生效：
-
-| 键 | 本次实测值（临时库） |
+| 键 | 初始值 |
 | --- | --- |
 | `cas.base_url` | `https://ids.njust.edu.cn/authserver` |
 | `cas.allowed_hosts` | `bkjw.njust.edu.cn,ehall2.njust.edu.cn` |
@@ -103,376 +142,212 @@ Go 1.26.0（本机为 windows/386）、Gin、modernc.org/sqlite（纯 Go 驱动�
 | `auth.email_code_ttl_minutes` | 10 |
 | `auth.email_code_max_attempts` | 5 |
 | `auth.email_code_cooldown_seconds` | 60 |
-| `auth.session_ttl_hours` | 12 |
+| `auth.session_ttl_hours` | 2 |
 | `security.ticket_retention_hours` | 72 |
-| `smtp.host` | `smtp.exmail.qq.com` |
-| `smtp.port` | 465 |
-| `smtp.username` | `noreply@njust.store` |
-| `smtp.password` | 接口层脱敏 |
-| `smtp.from` | `南理工校园账号中心 <noreply@njust.store>` |
-| `smtp.mock_enabled` | false |
+| `smtp.host` | 取自 `SMTP_HOST` |
+| `smtp.port` | 取自 `SMTP_PORT`，默认 465 |
+| `smtp.username` | 取自 `SMTP_USER` |
+| `smtp.password` | 取自 `SMTP_PASS`，接口层脱敏为 `******` |
+| `smtp.from` | 取自 `SMTP_FROM` |
+| `smtp.mock_enabled` | `false` |
 
-### 3.4 安全机制
+`cas.allowed_hosts` 只放 `bkjw.njust.edu.cn` 与 `ehall2.njust.edu.cn`，不要加入 `verify.njust.store`。
 
-1. 票据按 `SHA256(ticket|service)` 存 `campus_tickets` 主键，唯一约束拦截重放。
-2. `student_profiles.casdoor_user` 建有部分唯一索引，一个用户中心账号只能绑定一个学号。
-3. 验证码只保存 `SHA256(code|学号|用途)`，不落明文，不回显。
-4. 请求体上限 1MB，未知字段直接拒绝，`service` 必须过域名白名单。
-5. 登录、设密按 IP 与学号限流。
-6. 日志不输出密码、授权码、客户端密钥与验证码；实测服务端日志未命中测试密钥明文。
-7. 授权状态与一次性换取码均为一次性消费。
+### 3.6 安全机制
 
-## 4. 客户端建设现状
+1. 票据按 `SHA256(ticket|service)` 存 `campus_tickets` 主键，唯一约束拦截重放并在服务端返回 409；学校系统对已核销票据同样拒绝，表现为 401。
+2. `users.casdoor_user` 部分唯一索引保证一个用户中心账号只归属一条账号记录；`student_profiles` 的 `(uid) WHERE is_primary=1` 部分唯一索引保证同一账号只有一条主档案。
+3. 验证码只保存 `SHA256(code|学号|用途)`，不落明文、不回显，常时间比较，用后置 `consumed_at`。
+4. 请求体上限 1MB，未知字段直接拒绝，`service` 必须通过 `cas.allowed_hosts` 域名白名单。
+5. 登录与设密按 IP 与学号限流；授权状态与一次性换取码均为一次性消费。
+6. 日志不输出密码、授权码、客户端密钥与验证码；`smtp.password` 在接口层脱敏，提交空字符串表示保持原值。
+7. `bind_only` 会话只能访问档案与补认证接口，不能设密、改昵称、登记设备或读登录记录。
+8. 官方访问令牌只做验签与声明读取，不调用账号中心，不信任令牌之外的账号信息。
 
-### 4.1 账号中心相关模块
+## 4. 客户端现状
 
-| 文件（`lib/` 下） | 作用 |
-| --- | --- |
-| `models/user_center_claims.dart` | 解析用户中心 JWT 载荷，读 `tag` 与 `properties.student_id` |
-| `services/account_center_endpoints.dart` | 端点与回调地址常量：用户中心、账号页、`verify.njust.store`、两个回调地址 |
-| `services/user_center_oauth.dart` | Authorization Code + PKCE（S256），纯 Public Client |
-| `services/verify_account_service.dart` | `verify.njust.store` 直连客户端：建号、档案、设密 |
-| `services/pkce_state_storage.dart` 及 `_io`、`_web` | Web 用 `sessionStorage`，原生用进程内存储 |
-| `services/oauth_callback_params.dart` | 回调参数解析与地址栏清理，纯函数 |
-| `services/oauth_callback_capture.dart` 及 `_io`、`_web` | Web 读取地址栏并 `history.replaceState` 清理 |
-| `services/oauth_navigation.dart` 及 `_io`、`_web` | Web 同标签页跳转，原生交系统浏览器 |
-| `services/account_center_controller.dart` | 状态中枢：会话、令牌、档案、四态判断、设密 |
-| `widgets/set_password_dialog.dart` | 站内设密弹窗，无旧密码字段 |
-| `widgets/account_center_card.dart` | 设置页账号安全卡片 |
-| `widgets/ecosystem_guard.dart` | `ensureEcosystemReady(BuildContext)` 统一拦截 |
-| `widgets/student_verification_guide.dart` | 未绑定学籍时的引导弹窗 |
+客户端仓库位于 `F:/Github/schedule`。本节描述账号中心链路，不涉及课表、待办等其他模块。
 
-### 4.2 已接线位置
+### 4.1 账号中心关键常量
 
-1. `AppDependencies` 装配 `AccountCenterController`，启动时恢复本地状态，并处理 Web 端授权回调。
-2. `SessionActions` 在密码登录与扫码登录成功后后台触发建号，失败不阻断登录。
-3. 设置页在「通用设置」与「网络」之间新增「账号」分组，挂账号卡片。
-4. 登录页底部新增次要入口「使用梨课程账号中心登录（微信 / QQ / 独立密码）」。
-5. `MyApp` 监听账号中心，回调账号未绑定学籍时弹一次补认证引导。
-
-### 4.3 平台差异
-
-1. Web 端为完整闭环：授权、回调捕获、换票、清理地址栏均已实现，并以 Release 构建验证可编译。
-2. 原生端回调捕获实现直接返回 `null`，`likecheng://oauth/account` 尚未在原生层分发：应用已注册 `likecheng` scheme（现有回调为 `likecheng://oauth/github` 与 `likecheng://oauth/baidu`），Android 的 `MainActivity.routeOAuthUri` 与 iOS 的 `AppDelegate` 目前只路由 `/baidu` 与 `/github` 两路。移动端点「账号中心登录」会打开浏览器，但回调回到应用后无人接手。
-3. 移动端登录后的静默建号不依赖回调，走 `campus-login`，与平台无关。
-
-## 5. 接入可行性
-
-### 5.1 逐条判定
-
-| 链路 | 判定 | 依据 |
+| 常量 | 取值 | 位置 |
 | --- | --- | --- |
-| 客户端直登建号 `POST /api/auth/campus-login` | 修跨域后可用 | 白名单内 `service` 加假票据可正常走到学校系统并返回 401；客户端 `service` 常量已于 2026-12-17 改为 `https://ehall2.njust.edu.cn/login`，剩余障碍是 Web 端 CORS |
-| 客户端 PKCE 取官方令牌 | 需配置 | 客户端实现与 37 项相关单测通过；需 Casdoor 登记回调地址并开启 PKCE |
-| 浏览器访问 `verify.njust.store` 内嵌页 | 可用 | 同源，不受 CORS 限制；联调脚本覆盖登录地址、回调失败跳转、换取码等用例全部通过 |
-| 站内设密、昵称、设备、登录记录 | 可用 | 本地校验与鉴权边界实测通过；写用户中心的用例按只读约束跳过，需上线后验证 |
-| 第三方应用接入 | 需配置 | 与应用中心无关，只按 `THIRD_PARTY_INTEGRATION.md` 在 Casdoor 注册应用 |
+| 用户中心 issuer | `https://auth2.njust.store` | `lib/services/account_center_endpoints.dart` |
+| Client ID | `c42fd7e2a1dca9af833a` | `lib/services/account_center_controller.dart` 的 `defaultClientId` |
+| Web 回调地址 | `https://course.njust.store/` | `AccountCenterEndpoints.webRedirectUri` |
+| 原生回调地址 | `likecheng://oauth/account` | `AccountCenterEndpoints.nativeRedirectUri` |
+| 学籍认证服务地址 | `https://verify.njust.store` | `AccountCenterEndpoints.verifyBaseUrl` |
+| 学校票据 `service` | `https://ehall2.njust.edu.cn/login` | `AccountCenterController.campusService` |
+| 授权 scope | `openid profile email` | `lib/services/user_center_oauth.dart` |
 
-### 5.2 阻塞项与处理办法
+### 4.2 模块与接线
 
-**阻塞项 1：跨域只允许单一来源（2026-12-17 已修复）。**
-
-修复前 `internal/httpapi/router.go` 把 `PublicBaseURL` 单个字符串传给 `corsMiddleware`，只放行与该值完全相等的一个 `Origin`。线上 `PUBLIC_BASE_URL` 为 `https://verify.njust.store`，浏览器从 `https://course.njust.store` 发起的请求拿不到 `Access-Control-Allow-Origin`；内嵌页与接口同源，网页端自测时不会暴露。
-
-修复内容：引导配置新增 `ALLOWED_ORIGINS`（逗号分隔，未配置时等于 `PUBLIC_BASE_URL`，且总会自动补入 `PUBLIC_BASE_URL`），校验只接受 `scheme://host[:port]`，拒绝通配符与带路径的写法；`corsMiddleware` 按列表匹配来源，命中时回显 `Access-Control-Allow-Origin`、`Access-Control-Allow-Credentials`、`Access-Control-Allow-Headers`、`Access-Control-Allow-Methods` 与 `Access-Control-Max-Age`，所有响应带 `Vary: Origin`，预检仍返回 204。线上部署时在环境文件写 `ALLOWED_ORIGINS=https://course.njust.store` 即可。
-
-**阻塞项 2：`service` 填错（2026-12-17 已在客户端修正）。**
-
-`service` 是向学校系统申请票据时填写的目标应用地址，学校只为校内已登记的业务地址签发与核销票据，例如网上办事大厅与教务。客户端常量 `AccountCenterController.campusService` 原先填的是学籍认证服务自己的地址 `https://verify.njust.store/api/auth/campus-login`。这个值有两重问题：学校系统不会为该地址发票，票根本换不出来；它也不在本服务 `cas.allowed_hosts`（`bkjw.njust.edu.cn,ehall2.njust.edu.cn`）里，即便有票也会先被服务端返回 400。
-
-处理办法：把常量改成客户端 `fetchCasUsername` 一直在用的 `https://ehall2.njust.edu.cn/login`，该地址已确认能向学校正常换票与核销，主机也在 `cas.allowed_hosts` 中。票据仍按原流程 POST 给 `/api/auth/campus-login` 核销，服务端不需要改配置，也不应把 `verify.njust.store` 加进白名单，学校那边不认那个地址。
-
-**阻塞项 3：Casdoor 后台配置。**
-
-「梨课程」应用（2026-12-18 新建，Casdoor Client ID 为 `c42fd7e2a1dca9af833a`，客户端常量 `defaultClientId` 已同步）需要完成：登记 Redirect URLs `https://course.njust.store/` 与 `likecheng://oauth/account`；授权类型只勾 Authorization Code 与 Refresh Token，关闭 Password、Implicit、Client Credentials；PKCE 无需后台开关，Casdoor 按授权请求里的 `code_challenge(S256)` 与换票时的 `code_verifier` 自动支持；令牌格式保持 `JWT`（会带上全部用户字段，含 `tag` 与 `properties`），若改用 `JWT-Custom` 须在 Token fields 显式加入 Tag 与 Properties。账号中心应用还需要用户读写权限，供本服务建号与回写。
-
-### 5.3 非阻塞差异
-
-1. `GET /api/user/profile` 在待补认证（`pending`）状态下返回的 `bindings` 只含 `schoolBound` 与 `emailBound`，不含 `wechatBound` 与 `qqBound`；学生状态响应含全部四个键。客户端把缺失键按未绑定处理，不影响功能，建议补齐以保持一致。
-2. 账号中心检索用户资料失败时接口降级为默认值并返回 200，日志记录 WARN「读取账号中心资料失败，已降级展示」，属于设计内行为。
-3. 服务端进程监听地址为 `:8080`，即全部网卡。`deploy/README.md` 字段表写「仅绑定本机回环地址」与实际不符，需要用防火墙或安全组限制外部访问 8080。
-
-## 6. 本次测试记录
-
-### 6.1 测试方法
-
-1. 未修改 `env/.env`。服务端引导配置全部用环境变量覆盖，`godotenv` 不覆盖已存在的进程环境变量。
-2. 服务端使用独立端口 18977 与独立数据库 `.verify/status-check.db`，不触碰 `data/student_verifier.db`。
-3. `SESSION_SECRET` 使用测试用固定值，仅用于本次手工构造令牌。
-4. 涉及学校系统与账号中心的调用只发只读请求，未写入任何账户数据。
-5. 测试结束后已删除临时数据库、临时令牌文件与临时目录，工作区 `git status` 干净。
-
-### 6.2 静态检查与单元测试（服务端）
-
-| 命令 | 结果 |
+| 文件或位置 | 作用 |
 | --- | --- |
-| `go version` | go1.26.0 windows/386 |
-| `gofmt -l .`（排除临时目录） | 无输出 |
-| `go vet ./...` | 无输出 |
-| `go test ./... -count=1` | 7 个含测试的包全部 ok；6 个包无测试文件 |
-| `go test ./... -count=1 -v` | 顶层 `--- PASS` 108 条，`--- FAIL` 0 条，`--- SKIP` 0 条 |
-| `go build -o bin/student-verifier.exe .` | 成功 |
+| `lib/services/user_center_oauth.dart` | Authorization Code 加 PKCE（S256），公共客户端，换令牌不带 Client Secret |
+| `lib/services/verify_account_service.dart` | 调用 `verify.njust.store`：建号、读档案、设密、设备等；支持 `Authorization` 与 `X-UserCenter-Token` 两种请求头 |
+| `lib/services/account_center_controller.dart` | 状态中枢：会话、令牌、档案、四态判断、设密、校园登录凭证选择 |
+| `lib/services/pkce_state_storage.dart` 及 `_io`、`_web` | PKCE 状态存储，Web 用 `sessionStorage`，原生用进程内存储 |
+| `lib/services/oauth_callback_params.dart`、`oauth_callback_capture.dart` 及 `_io`、`_web` | 解析回调参数并在换票前清理地址栏 |
+| `lib/services/oauth_navigation.dart` 及 `_io`、`_web` | Web 同标签页授权跳转，原生交系统浏览器 |
+| `lib/services/account_oauth_link_service.dart` | 原生端接收 `likecheng://oauth/account` 回调并换取会话 |
+| `android/app/src/main/kotlin/com/njustschedule/njust_schedule/MainActivity.kt`、`ios/Runner/AppDelegate.swift` | 把 `/account` 路径分发到账号中心回调通道；应用已注册 `likecheng` scheme |
+| `lib/app/app.dart`、`lib/viewmodels/session_actions.dart` | 启动恢复会话与回调；登录成功后后台触发建号；退出时清理账号中心会话 |
+| `lib/views/login_page.dart`、`lib/widgets/account_center_card.dart`、`lib/widgets/set_password_dialog.dart` | 登录页账号中心入口、设置页账号卡片、站内设密弹窗 |
+| `lib/widgets/student_verification_guide.dart` | 未绑定学籍时的引导弹窗 |
 
-### 6.3 联调脚本
+### 4.3 对 0.6.x 服务端的适配
 
-`PORT=18199 bash scripts/integration_test.sh`：通过 77，失败 0，跳过 2，被测版本 0.5.0。脚本自建独立进程与临时库，退出时已自行清理。
+1. `VerifyApiException.needsVerification` 同时识别 `verification_required` 与 `403 NEED_BIND_STUDENT_ID`。
+2. `VerifyAccountService.campusLogin` 新增可选参数 `bearerToken` 与 `userCenterToken`，分别写入 `Authorization: Bearer ...` 与 `X-UserCenter-Token`。
+3. `signInWithCampusSession` 的提前返回条件加上 `!_profile.pending`，待补认证档案仍会换票；`signInWithTicket` 在待补认证且持有本地令牌时传 `bearerToken`，否则在持有官方令牌时传 `userCenterToken`。
+4. `StudentVerificationGuide` 的自动关闭改为同时依据官方令牌声明与学籍认证档案：`claims.isVerifiedStudent == true` 或档案非待补且学号非空即关闭。
+5. 原生回调统一走 `likecheng://oauth/account`，Android 与 iOS 均把 `/account` 路径转给账号中心回调服务。
 
-两项跳过均为写账号中心数据的用例（写入账号中心密码、昵称写回账号中心），属于脚本的只读约束。
+### 4.4 平台差异与当前工作区状态
 
-### 6.4 手工接口实测
+1. Web 端闭环完整：PKCE 授权跳转、回调参数清理、换票、错误码识别均已实现，并且已通过 Release 构建验证可编译。
+2. 原生端回调路由已补齐到 Android 与 iOS；本轮改动后尚未重新构建安装包在真机上验证。
+3. 本轮提交范围：`c5a39aad`（默认 Client ID）、`d72d8c9a`（原生回调与令牌适配）、`980bf817`（相关测试）。工作区仍有其他未提交改动（格式化与其他功能），不属于账号中心模块，发布前需要确认是否一并入库。
+4. `flutter analyze` 对本轮涉及的 7 个文件无告警。`flutter test` 在本机未能执行：原生资产编译缺少 Windows SDK 头文件，且安全策略拦截 `reg.exe`，与本次改动无关。
 
-服务以 `APP_ENV=development PORT=18977 PUBLIC_BASE_URL=http://localhost:18977` 启动，日志显示「配置已加载」「数据库迁移完成」「HTTP 服务已启动」。
+## 5. 梨课程用户中心配置
 
-| 编号 | 请求 | 预期 | 实际 |
-| --- | --- | --- | --- |
-| 1 | `GET /healthz` | 200 | 200，`{"ok":true,"data":{"status":"ok",...,"version":"0.5.0"}}` |
-| 2 | `GET /` | 200 且返回页面 | 200，63423 字节 |
-| 3 | `OPTIONS /api/user/profile`，`Origin: https://course.njust.store` | 应带 `Access-Control-Allow-Origin` | 204，无任何 `Access-Control-Allow-*` 头 |
-| 4 | 同上，`Origin: http://localhost:18977` | 应带 | 204，带 `Access-Control-Allow-Origin: http://localhost:18977` |
-| 5 | `POST /api/auth/campus-login`，`service=https://verify.njust.store/api/auth/campus-login` | 白名单通过 | 400，`service 域名 verify.njust.store 不在白名单内` |
-| 6 | 同上，`service=https://bkjw.njust.edu.cn/index`，假票据 | 走到学校系统并拒绝 | 401，`学校票据无效或已使用，请重新进入` |
-| 7 | 同上，附加未知字段 `newPassword` | 拒绝 | 400，`请求体格式错误` |
-| 8 | `GET /api/user/profile` 无令牌 | 401 | 401，`缺少登录凭证` |
-| 9 | `GET /api/user/profile`，学生令牌，库中无档案 | 404 | 404，`学生档案不存在` |
-| 10 | `GET /api/user/profile`，待补认证令牌 | 200 且 `pending=true` | 200，`bindings` 仅含 `schoolBound`、`emailBound` |
-| 11 | 同上，学生令牌，库中有档案 | 200 | 200，`bindings` 含四个键，`student.emailVerified=true` |
-| 12 | `POST /api/user/set-password`，待补认证令牌 | 403 | 403，`请先完成学号认证` |
-| 13 | 同上，学生令牌，密码 `abc` | 400 | 400，`密码长度需为 8 到 72 个字符` |
-| 14 | `GET /api/admin/overview`，学生令牌 | 403 | 403，`需要管理员权限` |
-| 15 | `POST /api/auth/sso/ticket` | 404 | 404，`接口不存在` |
+用户中心为自建 Casdoor，控制台地址 `https://auth2.njust.store`。
 
-补充说明：
+### 5.1 客户端应用
 
-1. 第 6 项耗时 678 毫秒，说明请求到达了学校系统并返回了票据无效，本机到学校系统的网络链路正常。
-2. 第 10、11 项日志中出现「读取账号中心账号失败: 账号不存在」，说明本机到 `auth2.njust.store` 的管理 API 可连通，测试用账号在用户中心并不存在，符合预期。
+应用显示名为「梨课程」，Client ID 为 `c42fd7e2a1dca9af833a`，客户端常量 `defaultClientId` 已指向该值。配置要求如下：
 
-### 6.5 客户端复核
+1. Redirect URLs 包含 `https://course.njust.store/` 与 `likecheng://oauth/account` 两条；不需要的示例地址可以删除。
+2. OAuth 授权类型只勾 `Authorization Code` 与 `Refresh Token`，取消 `Password`、`Client Credentials`、`Token`、`ID Token`。
+3. PKCE 不需要后台开关：授权请求携带 `code_challenge` 与 `code_challenge_method=S256`，换令牌携带 `code_verifier` 时由 Casdoor 自动校验；公共客户端换令牌不带 Client Secret。Client Secret 不写入客户端，也不放入仓库。
+4. Access Token 格式保持 `JWT`。Casdoor 的 `JWT` 格式包含全部用户字段，令牌中自然带 `tag` 与 `properties`；`JWT-Custom` 只包含 Token fields 中勾选的字段，并把 `/userinfo` 变成同样字段的白名单，除有明确需要外不采用。
+5. Access Token 与 Refresh Token 过期时间当前为 168 小时；禁止轮换 Refresh Token 保持关闭。
+
+### 5.2 服务端使用的管理应用
+
+学籍认证服务通过 `CASDOOR_CLIENT_ID` 与 `CASDOOR_CLIENT_SECRET` 访问 Casdoor 管理 API，需要用户查询、新增、修改、删除、设置密码与读取证书的权限。该凭证与服务端 `CASDOOR_CERTIFICATE` 一起配置在服务器环境文件中，不出现在仓库与客户端。
+
+### 5.3 配置现状核对
+
+1. 客户端已在真实 Casdoor 探测到 Client ID 生效：以 `c42fd7e2a1dca9af833a`、不带密钥、带 `code_verifier` 与假授权码请求令牌端点，返回 `invalid_grant`（授权码无效），说明应用被识别且 PKCE 公共客户端通过校验。
+2. Casdoor 授权端点为单页应用，对任意 `redirect_uri` 返回同一份 HTML，仅凭响应无法判断回调地址是否保存生效。需要确认 Redirect URLs 与授权类型已在后台保存，并经一次真实账号登录验证。
+3. 官方 `access_token` 有效期缩短至 1 到 2 小时、Refresh 时回查学籍，属于 Casdoor 应用配置与 Casdoor 自身刷新逻辑，本服务无法控制，列为部署检查项。
+
+### 5.4 测试遗留
+
+验证合并能力时在 Casdoor 自建过两个临时账号 `svprobe_a_568059`、`svprobe_b_568059`，已调用 `delete-user`，Casdoor 返回成功但为软删除，后台用户列表仍可见 `isDeleted=true` 的记录，可按需人工清理。
+
+## 6. 验证记录
+
+### 6.1 服务端本机验证（2026-12-18）
 
 | 检查 | 结果 |
 | --- | --- |
-| `flutter analyze` 账号中心相关 16 个文件 | No issues found |
-| `flutter build web --release`（2026-12-12） | 成功 |
-| `flutter test`（2026-12-12 全量） | 1739 通过，1 失败 |
+| `gofmt -l`（排除临时目录） | 无输出 |
+| `go vet ./...` | 无输出 |
+| `go test ./... -count=1` | 全部包通过 |
+| 顶层用例统计 | `--- PASS` 133 条，`--- FAIL` 0 条 |
+| 本地全链路脚本 `python .verify/e2e-chain/e2e.py` | 27 项通过，0 项失败 |
 
-全量测试中的 1 项失败为 `test/services/session_failure_diagnostics_test.dart` 的「等不到响应时按超时失败」，属于本机环境相关的既有失败，与账号中心改动无关。
+全链路脚本用本地模拟上游代替学校系统与用户中心，启动真实编译的 `student-verifier.exe`，覆盖直登建号、档案与设备、站内设密、浏览器授权换取、待补认证、票据补认证与账号归并、重放票据与一次性换取码、跨域预检放行与拒绝。脚本位于 `.verify/e2e-chain/`，被 `.gitignore` 忽略。
 
-2026-12-16 复核时，客户端仓库另有 27 项未提交改动（关于页、导航壳、可信资源页等，不属于账号中心模块）。全量 `flutter analyze lib test` 因此报告 20 条问题，集中在未提交的 `test/widgets/adaptive_nav_shell_test.dart` 与 `test/widgets/schedule_view_switch_test.dart`（大量 `Undefined name` 与语法错误），另有一条 `lib/models/agenda_entry.dart:406` 的 `curly_braces_in_flow_control_structures` 提示。账号中心相关的 16 个文件单独分析无告警。上述 20 条未处理。
+规格验收 6 项均有对应单元测试：昵称碰撞只得到待补认证且读不到档案；先网页绑定后 App 登录保持 1 个账号与同一 `uid`；先 App 建号后社交验证合并到原 `uid` 且临时账号标 `merged` 并删除；同类型社交重复绑定返回 `STUDENT_ID_ALREADY_BOUND` 且原绑定不变；`bind_only` 访问昵称、登录记录、设密、设备均返回 403 `NEED_BIND_STUDENT_ID`；升学后 `uid` 不变、新学号为主档案、旧档案为 `graduated`。
 
-### 6.6 本次未覆盖的验证
+另有无数据库测试覆盖：48 小时未绑定账号清理；令牌 `uid`、`scope`、`sub` 声明与角色作用域匹配校验；官方令牌验签，覆盖合法令牌、尾斜杠 `iss`、错误签发者、已过期、缺少 `exp`、缺少账号 Id、刷新令牌、RS512、HS256、签名篡改。
 
-1. 真实票据的核销、建号与属性回写。需要有效的学校登录态，本次未做。
-2. 用户中心真实账号的写入：新增学生、回写 `Tag` 与 `Properties`、设置密码、修改昵称。
-3. 客户端 PKCE 到 `auth2.njust.store` 的完整授权码往返与官方令牌验签。
-4. 教育邮箱验证码的真实投递。`smtp.mock_enabled=false` 且 SMTP 授权码已配置，但本次未发信。
-5. 服务端在 Linux 主机上的 systemd 启动、Caddy 反代与证书签发。
+### 6.2 线上探测（2026-12-18）
 
-### 6.7 本地全链路联动（模拟上游，2026-12-16 追加）
-
-为在不接触真实学校系统与真实用户中心的前提下把服务端链路走完整，在 `.verify/e2e-chain/`（已被 `.gitignore` 忽略）放置了两个脚本：
-
-1. `mock.py`：监听 127.0.0.1:18950，同时扮演两个上游。学校系统侧提供 `/authserver/login`（302 带票据）与 `/authserver/p3/serviceValidate`（JSON 成功响应）；用户中心侧提供 `/api/get-user`、`/api/add-user`、`/api/update-user`、`/api/set-password`、`/api/login/oauth/access_token`、`/login/oauth/authorize`，用本地 openssl 生成的 RSA 密钥对签发 RS256 令牌。
-2. `e2e.py`：启动真实 `bin/student-verifier.exe`（端口 18977，独立数据库，环境变量把 `CASDOOR_ENDPOINT` 与 `SCHOOL_AUTH_BASE_URL` 指向模拟上游），按客户端与浏览器的调用顺序发请求并逐项断言。
-
-运行方式：`python .verify/e2e-chain/e2e.py`。结果：通过 25，失败 0。覆盖内容如下：
-
-| 环节 | 验证点 |
+| 检查 | 结果 |
 | --- | --- |
-| 直登建号 | 领票、核销、`isNewUser=true`、学号正确、响应不含官方令牌、账号中心地址正确 |
-| 用户中心侧 | 账号已建立，`tag=verified_student`、`student_id` 与 `verified_by=school_auth` 正确，邮箱为学号加后缀，初始密码为 48 位十六进制 |
-| 本地档案 | 会话可读档案，`pending=false`，学校已绑定，邮箱未验证，未设独立密码；可选设备字段已登记 |
-| 站内设密 | 免旧密码设密返回成功，新密码与 `has_custom_password=true` 写入用户中心，档案随即反映 |
-| 浏览器授权 | `login-url` 带 state；授权回调带一次性换取码回跳；`oauth-exchange` 为已绑定账号签发正式会话 |
-| 待补认证 | 未绑定账号得到 `pending=true` 会话；档案 `pending=true`；设密返回 403 `verification_required` |
-| 票据补认证与账号归并 | 待补会话提交票据后绑定学号并换发新会话；复用既有 `wechat_abc` 账号，未按学号另建账号；用户中心侧属性已回写 |
-| 反向用例 | 重放同一票据返回 401；一次性换取码第二次使用返回 400 |
+| `GET https://verify.njust.store/healthz` | 200，`status=ok`，`version=0.6.1` |
+| `GET https://verify.njust.store/` | 200，返回内嵌页面 |
+| 带 `Origin: https://course.njust.store` 的 `OPTIONS /api/user/profile` | 204，带 `Access-Control-Allow-Origin: https://course.njust.store` 与 `Vary: Origin` |
+| 未登记来源的预检 | 204，不带 `Access-Control-Allow-Origin` |
+| 无令牌 `GET /api/user/profile` | 401 |
+| 进程监听 | 仅 `127.0.0.1:5505`，外部直连 5505 失败 |
+| 数据库迁移 | `schema_migrations` 最大版本 4；存量 1 条档案 `uid` 非空；`users` 1 条 `active`；`user_identities` 为空 |
 
-写模拟上游时发现的三个对接细节，对真实部署同样适用：
+### 6.3 尚未覆盖的验证
 
-1. casdoor-go-sdk 的 `SetPassword` 发送的是 `multipart/form-data`，其余用户写接口发送 JSON 且 `Content-Type` 为 `text/plain;charset=UTF-8`。
-2. 令牌验签走 `jwt.ParseRSAPublicKeyFromPEM`，`CASDOOR_CERTIFICATE` 可填 `BEGIN PUBLIC KEY` 公钥 PEM，配置校验同样接受。
-3. 建号后 `student.emailVerified` 为 false 属于正常状态，邮箱验证是独立路径。
+1. 真实学校票据的核销、建号与属性回写，需要真实学校账号登录。
+2. 真实用户中心账号的写入：新增学生、回写 `Tag` 与 `Properties`、设置密码、修改昵称。
+3. 客户端 PKCE 到 `auth2.njust.store` 的完整授权码往返与官方令牌验签，需要真实账号在 Casdoor 登录一次。
+4. 教育邮箱验证码的真实投递与接收。
+5. 新构建的 Web 包与 APK 在真实环境中的完整链路。
+6. 客户端 `flutter test` 相关用例，本机环境受限未能执行。
 
-该结果证明服务端代码与数据流是通的，不替代真实上游验证：学校系统与用户中心的真实响应、SMTP 真实投递均未被本脚本覆盖。跨域已修复，脚本中已加入两条预检用例（放行 `course.njust.store`、拒绝未登记来源），2026-12-17 重跑后共 27 项全过。
+## 7. 线上部署与升级
 
-## 7. 服务端部署说明
+### 7.1 当前部署事实
 
-详细步骤与排障清单见 `deploy/README.md`，本节给出与本项目当前状态相关的要点与顺序。
+| 项目 | 内容 |
+| --- | --- |
+| 主机 | `110.40.210.215`，Debian 12 x86_64，与 `auth2.njust.store` 同机 |
+| 面板与代理 | AcePanel 站点 `verify_njust_store`，nginx 反向代理到 `http://127.0.0.1:5505`，Let's Encrypt 证书 |
+| 进程管理 | systemd 单元 `student-verifier.service`，已 `enable` 并常驻 |
+| 二进制 | `/opt/student-verifier/student-verifier` |
+| 环境文件 | `/etc/student-verifier/env`，权限 `0640`，属主 `root:student-verifier` |
+| 数据库 | `/var/lib/student-verifier/student_verifier.db`（WAL 模式，同目录有 `-wal` 与 `-shm`） |
+| 历史二进制备份 | `student-verifier.0.5.0.bak`、`student-verifier.0.6.0.bak` |
+| 数据库备份 | `student_verifier.db.bak-20261218`，权限 `0640` |
+| 版本历程 | 0.5.0 首次上线，0.6.0 引入迁移 v4 并使进程只监听回环，0.6.1 增加 `X-UserCenter-Token` 支持 |
 
-### 7.1 目标形态
+生产环境文件要点：`APP_ENV=production`、`PORT=5505`、`LISTEN_HOST=127.0.0.1`、`PUBLIC_BASE_URL=https://verify.njust.store`、`ALLOWED_ORIGINS=https://course.njust.store`、`SQLITE_PATH=/var/lib/student-verifier/student_verifier.db`、`SESSION_SECRET` 为上线时新生成的 64 位十六进制，其余 Casdoor 与 SMTP 字段沿用部署时的取值。端口取 5505 是为与 AcePanel 站点已有的反向代理目标一致。
 
-单台 Linux 主机（x86_64 或 arm64），systemd 托管 Go 静态二进制，Caddy 终止 TLS 并反代到 `127.0.0.1:8080`，SQLite 单文件位于 `/var/lib/student-verifier/`。前端已内嵌，不需要单独的静态站点服务。
+升级到 0.6.0 时已在停服状态下把 `system_settings.auth.session_ttl_hours` 由 12 改为 2；新签发的本地会话有效期为 2 小时。
 
-### 7.2 前提条件
+### 7.2 构建
 
-1. 主机安装 systemd 与 Caddy，Caddy 版本支持 `log_skip` 指令。
-2. 域名 `verify.njust.store` 已完成 ICP 备案并解析到该主机，80 与 443 端口可从公网访问。
-3. 主机可出网访问 `ids.njust.edu.cn`、`auth2.njust.store` 与 SMTP 服务器 465 端口。
-4. 运行账户对 SQLite 所在目录有写权限，同目录会产生 `-wal` 与 `-shm` 两个文件。
-5. Casdoor 侧已完成第 5.2 节阻塞项 3 的配置，并拿到 `CASDOOR_CLIENT_ID`、`CASDOOR_CLIENT_SECRET`、组织名、应用名与证书。
-6. `PUBLIC_BASE_URL` 与 Caddy 站点域名完全一致，含协议与不带结尾斜杠，例如 `https://verify.njust.store`。
-
-### 7.3 构建
-
-当前开发机 Go 为 windows/386，产物不可直接用于 Linux，必须交叉编译。在仓库根目录执行：
+开发机 Go 为 windows/386，产物不可直接用于 Linux，必须交叉编译：
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-  -ldflags "-s -w -X main.version=0.5.0" \
-  -o bin/student-verifier .
+  -ldflags "-s -w -X main.version=0.6.1" \
+  -o bin/student-verifier-linux-amd64 .
 ```
 
-arm64 主机把 `GOARCH` 改为 `arm64`。纯 Go SQLite 驱动，`CGO_ENABLED=0` 可正常构建。
+arm64 主机把 `GOARCH` 改为 `arm64`。SQLite 为纯 Go 驱动，`CGO_ENABLED=0` 可正常构建。
 
-### 7.4 主机准备
+### 7.3 升级步骤
 
-```bash
-useradd --system --user-group --home-dir /opt/student-verifier \
-  --shell /usr/sbin/nologin student-verifier
-install -d -o root -g root -m 0755 /opt/student-verifier /opt/student-verifier/deploy
-install -d -o student-verifier -g student-verifier -m 0750 /var/lib/student-verifier
-install -d -o root -g student-verifier -m 0750 /etc/student-verifier
-install -d -o caddy -g caddy -m 0750 /var/log/caddy
-install -o root -g root -m 0755 student-verifier /opt/student-verifier/student-verifier
-install -o root -g root -m 0644 deploy/README.md /opt/student-verifier/deploy/README.md
-install -o root -g student-verifier -m 0640 /dev/null /etc/student-verifier/env
-```
+1. 在开发机执行 7.2 的构建命令。
+2. 上传新二进制到服务器临时路径。
+3. 服务器上先停服：`systemctl stop student-verifier`。
+4. 备份旧二进制与数据库：旧二进制复制为 `/opt/student-verifier/student-verifier.<旧版本>.bak`；数据库用 Python 的 `sqlite3` 备份接口生成 `/var/lib/student-verifier/student_verifier.db.bak-<日期>`，属主 `student-verifier:student-verifier`，权限 `0640`。
+5. 覆盖安装 `/opt/student-verifier/student-verifier`，权限 `0755`，属主 `root:root`。
+6. 如需调整 `system_settings` 中已有键的值（例如 `auth.session_ttl_hours`），在停服状态下直接修改数据库，再启动服务；运行中则改用 `PUT /api/admin/settings` 热更新。
+7. 启动：`systemctl start student-verifier`，检查 `systemctl is-active` 与 `journalctl -u student-verifier -n 20 --no-pager`。
+8. 验证：`curl -s https://verify.njust.store/healthz` 确认版本号；`ss -lntp | grep 5505` 确认仅监听 `127.0.0.1:5505`；确认带 `Origin: https://course.njust.store` 的预检带 `Access-Control-Allow-Origin`。
 
-### 7.5 环境文件
+### 7.4 环境文件字段
 
-写入 `/etc/student-verifier/env`，权限 `0640`，属主 `root:student-verifier`。生产环境必填项如下（`CASDOOR_CERTIFICATE` 为整段 PEM，用双引号包裹并把换行写成 `\n`）：
+`/etc/student-verifier/env` 字段与 `deploy/README.md` 对应，权限 `0640`，属主 `root:student-verifier`。`CASDOOR_CERTIFICATE` 为整段 PEM，用双引号包裹，换行写成 `\n`。`ALLOWED_ORIGINS` 写浏览器来源，不含路径与通配符；不配置时只放行 `PUBLIC_BASE_URL` 自身。
 
-```bash
-APP_ENV=production
-PORT=8080
-LISTEN_HOST=127.0.0.1
-PUBLIC_BASE_URL=https://verify.njust.store
-ALLOWED_ORIGINS=https://course.njust.store
-SQLITE_PATH=/var/lib/student-verifier/student_verifier.db
-LOG_LEVEL=info
-SESSION_SECRET=<openssl rand -hex 32 的输出>
-ADMIN_STUDENT_IDS=<管理员学号，逗号分隔>
-CASDOOR_ENDPOINT=https://auth2.njust.store
-CASDOOR_CLIENT_ID=<账号中心应用 clientId>
-CASDOOR_CLIENT_SECRET=<账号中心应用密钥>
-CASDOOR_ORGANIZATION_NAME=<组织名>
-CASDOOR_APPLICATION_NAME=<应用名>
-CASDOOR_CERTIFICATE="<PEM>"
-SCHOOL_AUTH_BASE_URL=https://ids.njust.edu.cn/authserver
-ALLOWED_SCHOOL_HOSTS=<见下文说明>
-ALLOWED_EMAIL_SUFFIX=@njust.edu.cn
-SMTP_HOST=smtp.exmail.qq.com
-SMTP_PORT=465
-SMTP_USER=noreply@njust.store
-SMTP_PASS=<邮箱授权码>
-SMTP_FROM="南理工校园账号中心 <noreply@njust.store>"
-```
+## 8. 待办与已知限制
 
-`ALLOWED_SCHOOL_HOSTS` 是运行期配置 `cas.allowed_hosts` 的初始值，只在数据库为空时写入一次。保持 `bkjw.njust.edu.cn,ehall2.njust.edu.cn` 即可，不要加入 `verify.njust.store`，学校系统不为该地址发票。
+1. 客户端重新构建并发布 Web 包与 APK：线上 0.6.1 的 `bind_only` 新错误码、`X-UserCenter-Token` 请求头与原生回调只有新包才具备；旧包在待补认证与合并链路上行为不完整。
+2. Casdoor 后台确认「梨课程」应用已保存 Redirect URLs 与授权类型，并用真实账号完成一次 PKCE 登录与令牌解码验证。
+3. 核对服务器环境文件：`ADMIN_STUDENT_IDS` 当前为空，需要管理员账号时补上学号并重启；`SMTP_PASS` 需确认是真实邮箱授权码而非占位值，否则邮箱验证码无法投递。
+4. Casdoor 官方 `access_token` 有效期缩短至 1 到 2 小时属于后台配置，未在本服务内控制。
+5. 0.6.0 之前签发的本地会话令牌在过期前仍可用，最长按当时的有效期；升级前已登录用户重新登录后按新格式签发。
+6. 合并或升学均不会吊销此前已签发的官方令牌：旧账号在被合并前拿到的官方 `access_token` 在过期前仍然有效，最长 168 小时，撤销标记只影响之后换到的令牌。
+7. 未绑定账号 48 小时清理会删除超过两天未完成绑定的临时账号，用户再次登录会生成全新账号，属于既定策略。
+8. 客户端工作区仍有其他未提交改动，发版前需确认范围；相关 `flutter test` 需在具备完整原生构建环境的机器上补跑。
+9. 合并场景的邮件提醒依赖 SMTP 配置；`smtp.mock_enabled=true` 或授权码无效时只记录告警，不阻断合并。
+10. 原生端 `likecheng://oauth/account` 回调已接入路由但尚未真机回归；Web 端 Release 构建与真实登录链路需随发版复测。
 
-### 7.6 systemd 与反向代理
+## 9. 文档索引
 
-```bash
-install -o root -g root -m 0644 deploy/student-verifier.service /etc/systemd/system/student-verifier.service
-systemctl daemon-reload
-systemctl enable student-verifier
-systemctl start student-verifier
-journalctl -u student-verifier -n 50 --no-pager
-```
-
-Caddy 使用 `deploy/Caddyfile.example`，把站点地址替换为 `verify.njust.store` 后安装到 `/etc/caddy/Caddyfile`，执行 `caddy validate --config /etc/caddy/Caddyfile` 与 `systemctl reload caddy`。Caddy 自动申请与续期证书。
-
-### 7.7 首次启动验证
-
-```bash
-curl -s http://127.0.0.1:8080/healthz
-curl -I https://verify.njust.store/healthz
-curl -s https://verify.njust.store/ | head -c 200
-```
-
-期望：`/healthz` 返回 `status=ok` 与版本号；首页返回 HTML。若 `/healthz` 在反向代理后返回 502，先在本机直接访问 8080 判断是进程问题还是代理问题。
-
-### 7.8 部署后修改运行期配置
-
-`system_settings` 已有数据后，修改 `/etc/student-verifier/env` 不再影响这些键。需要通过管理员会话调用接口：
-
-```bash
-curl -s -X PUT https://verify.njust.store/api/admin/settings \
-  -H "Authorization: Bearer <管理员令牌>" \
-  -H "Content-Type: application/json" \
-  -d '{"cas.allowed_hosts":"bkjw.njust.edu.cn,ehall2.njust.edu.cn,verify.njust.store"}'
-```
-
-字段名与取值范围以 `GET /api/admin/settings/catalog` 的返回为准。管理员令牌来自管理员学号完成登录后的会话；首次部署阶段若还没有可用会话，可停服后直接修改 SQLite 中 `system_settings` 的值，再启动服务。
-
-### 7.9 升级、日志、备份与排障
-
-1. 升级：上传新二进制到临时路径，`systemctl stop student-verifier`，`install` 覆盖 `/opt/student-verifier/student-verifier`，`systemctl start student-verifier`，核对 `/healthz` 的版本号。
-2. 日志：`journalctl -u student-verifier -f`；Caddy 访问日志在 `/var/log/caddy/student-verifier.log`，格式为 JSON。
-3. 备份：运行期使用 WAL，停服复制 `student_verifier.db` 与同目录的 `-wal`、`-shm`，或用 `sqlite3 ... ".backup ..."` 在线备份。
-4. 排障：按 `deploy/README.md` 5.4 节逐条检查，重点为环境文件权限、`SQLITE_PATH` 目录写权限、`PUBLIC_BASE_URL` 与站点域名一致性。
-
-## 8. 上线前待办清单
-
-按执行顺序排列，前两项不做则客户端联调无法通过。
-
-1. 服务端多来源跨域：2026-12-17 已实现并补测试。部署时在环境文件补 `ALLOWED_ORIGINS=https://course.njust.store`。
-2. 客户端 `service` 常量已于 2026-12-17 改为 `https://ehall2.njust.edu.cn/login`，服务端 `cas.allowed_hosts` 保持原值即可，不需要改动。
-3. Casdoor 后台：「梨课程」应用（Client ID `c42fd7e2a1dca9af833a`）登记两个 Redirect URL，授权类型只留 Authorization Code 与 Refresh Token，令牌格式保持 `JWT` 并按解码结果确认含 `tag` 与 `properties.student_id`；关闭 password grant 与 impersonation；给账号中心应用用户读写权限。
-4. 服务端部署：按第 7 节交叉编译、准备环境文件、安装 systemd 单元与 Caddy 配置、启动并验证 `/healthz` 与首页。
-5. 端到端验证：真实学校账号登录后建号；确认用户中心出现对应账号且 `Tag` 为 `verified_student`、`properties.student_id` 正确；在梨课程客户端站点内设置独立密码；用该密码在用户中心登录一次。
-6. 补齐项（不阻塞上线）：`pending` 档案响应补 `wechatBound` 与 `qqBound`；原生端回调承接与 scheme 注册。
-
-## 9. 文档不一致项
-
-以下为本次核对发现的文档与实现不一致之处，未修改，供确认后统一订正。
-
-| 位置 | 文档写法 | 实际 |
-| --- | --- | --- |
-| `README.md` 接口表 `campus-login` 行 | 签发登录态与用户中心官方令牌 | 只返回本地 `token`，不含官方令牌，同文档第 4 节已说明 |
-| `README.md` 验收清单第 3 条 | 页面标题为「南理工校园账号中心」 | `web/index.html` 的 `<title>` 为「梨课程用户中心」 |
-| `docs/ROADMAP.md` 第 3 节 | 账号归并「待补齐」 | 已实现并有测试覆盖（提交 `146891b`、`c401d2f`） |
-| `docs/ROADMAP.md` 第 4 节 | `POST /api/auth/callback` | 路由为 `GET /api/auth/callback` |
-| `deploy/README.md` 环境字段表 `PORT` | 仅绑定本机回环地址 | 进程监听 `:8080`，为全部网卡，需防火墙限制 |
-| `docs/DEPLOYMENT_CHECKLIST.md` 第 3 节 | 构建参数 `CLOUD_ACCOUNT_BASE_URL` | 客户端为常量 `VerifyAccountService.defaultBaseUrl`，不是构建参数 |
-
-## 10. 附录：本次实测命令
-
-```bash
-# 服务端静态检查与测试
-gofmt -l . | grep -v '^.probe3/' | grep -v '^.uitest-work/' | grep -v '^tool/'
-go vet ./...
-go test ./... -count=1
-go build -o bin/student-verifier.exe .
-
-# 联调脚本（独立端口、独立临时库，退出自动清理）
-PORT=18199 bash scripts/integration_test.sh
-
-# 手工启动（隔离数据库，不改 env/.env）
-APP_ENV=development PORT=18977 PUBLIC_BASE_URL=http://localhost:18977 \
-SQLITE_PATH=G:/workbuddy/spaces/2026_12_10_20-53-51/.verify/status-check.db \
-SESSION_SECRET=<64 位十六进制> LOG_LEVEL=info ./bin/student-verifier.exe
-
-# 关键复现
-curl -i -X OPTIONS http://127.0.0.1:18977/api/user/profile \
-  -H "Origin: https://course.njust.store" \
-  -H "Access-Control-Request-Method: GET" \
-  -H "Access-Control-Request-Headers: authorization"
-
-curl -s -X POST http://127.0.0.1:18977/api/auth/campus-login \
-  -H "Content-Type: application/json" \
-  -d '{"ticket":"ST-STATUSCHECK-1","service":"https://verify.njust.store/api/auth/campus-login"}'
-
-curl -s -X POST http://127.0.0.1:18977/api/auth/campus-login \
-  -H "Content-Type: application/json" \
-  -d '{"ticket":"ST-STATUSCHECK-2","service":"https://bkjw.njust.edu.cn/index"}'
-```
-
-### 7.10 部署记录（2026-12-18）
-
-1. 主机：`110.40.210.215`（与 `auth2.njust.store` 同机，Debian 12 x86_64，AcePanel + nginx）；DNS A 记录 `verify.njust.store -> 110.40.210.215`。
-2. 产物：`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=0.5.0"`，安装到 `/opt/student-verifier/student-verifier`。
-3. 运行：systemd 单元 `student-verifier.service`，已 `enable` 并常驻；环境文件 `/etc/student-verifier/env`（`APP_ENV=production`、`PUBLIC_BASE_URL=https://verify.njust.store`、`ALLOWED_ORIGINS=https://course.njust.store`、`PORT=5505`、`SQLITE_PATH=/var/lib/student-verifier/student_verifier.db`、`SESSION_SECRET` 新生成，其余 Casdoor 与 SMTP 字段沿用本机 `env/.env`）。端口取 5505 是为与 AcePanel 站点已配置的反向代理目标一致。
-4. 反向代理：AcePanel 站点 `verify_njust_store`，Let's Encrypt 证书，`/` 反代到 `http://127.0.0.1:5505`（`proxy_buffering off`）。
-5. 验证：`https://verify.njust.store/healthz` 返回 200 与版本 0.5.0；首页 200（63423 字节）；带 `Origin: https://course.njust.store` 的预检返回 204 且带 `Access-Control-Allow-Origin` 与 `Vary: Origin`，未登记来源不带允许头。
-6. 待补：环境文件里 `ADMIN_STUDENT_IDS` 为空（本机 `env/.env` 未填），需要管理员账号时补上学号并重启；Casdoor 后台 `app_course` 仍需按 5.2 节配置。
-7. 2026-12-18 补丁：进程改为默认只监听 `127.0.0.1`（引导配置 `LISTEN_HOST`，默认 `127.0.0.1`），环境文件显式写入 `LISTEN_HOST=127.0.0.1` 后重启，`ss` 显示只监听 `127.0.0.1:5505`，公网仍经 nginx 正常访问。
+| 文档 | 内容 |
+| --- | --- |
+| `PROMPT.md` | 架构契约与硬性约束，改代码前先读 |
+| `README.md` | 项目说明、接口概览、验收清单 |
+| `docs/API.md` | 接口字段、示例与错误码 |
+| `docs/DESIGN_AND_SPEC.md` | 设计与规格 |
+| `docs/THIRD_PARTY_INTEGRATION.md` | 第三方应用接入方式 |
+| `docs/DEPLOYMENT_CHECKLIST.md` | 部署与上线检查清单 |
+| `docs/ROADMAP.md` | 用户中心改造与身份接入计划 |
+| `deploy/README.md` | systemd、反向代理、环境文件字段与排障 |
+| `docs/STATUS_AND_DEPLOYMENT.md` | 本文，现状、验证记录、线上部署事实与待办 |
