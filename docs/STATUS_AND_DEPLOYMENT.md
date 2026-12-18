@@ -1,14 +1,14 @@
 # 学籍认证服务现状与部署说明
 
 更新日期：2026-12-18
-适用版本：0.6.1
+适用版本：0.6.2
 覆盖范围：学籍认证服务（`student-verifier`，线上 `https://verify.njust.store`）、梨课程客户端账号中心（`F:/Github/schedule`）、梨课程用户中心（Casdoor，`https://auth2.njust.store`）的配置项、线上部署事实与待办事项。
 
 术语沿用 `PROMPT.md`：学校系统指 `https://ids.njust.edu.cn`，梨课程用户中心指 `https://auth2.njust.store`，学籍认证服务指本仓库，第三方校园应用指食堂点评等业务应用。
 
 ## 1. 结论
 
-1. 服务端 0.6.1 已部署在 `110.40.210.215`，进程只监听 `127.0.0.1:5505`，由该机 AcePanel 站点 `verify_njust_store` 的 nginx 反向代理对外提供 HTTPS，证书为 Let's Encrypt。
+1. 服务端 0.6.2 已部署在 `110.40.210.215`，进程只监听 `127.0.0.1:5505`，由该机 AcePanel 站点 `verify_njust_store` 的 nginx 反向代理对外提供 HTTPS，证书为 Let's Encrypt。
 2. 数据迁移到 v4：引入 `uid` 账号主键、身份映射、身份审计三张表，`student_profiles` 增量扩展五列；存量档案的 `uid` 已回填。
 3. 账号模型已收敛为“学号唯一、账号可合并”：登录查询不再把账号名当学号；未绑定账号只能拿到 `bind_only` 会话；学号被其他账号占用时按规则拦截或合并；已登录用户用新学号票据核验按升学处理。
 4. 校园直登 `POST /api/auth/campus-login` 支持两种当前账号凭证：本地待补认证 `Authorization` 与用户中心官方访问令牌 `X-UserCenter-Token`，前者优先。
@@ -163,6 +163,7 @@ Go 1.26.0（开发机为 windows/386，线上产物为 linux/amd64）、Gin、mo
 6. 日志不输出密码、授权码、客户端密钥与验证码；`smtp.password` 在接口层脱敏，提交空字符串表示保持原值。
 7. `bind_only` 会话只能访问档案与补认证接口，不能设密、改昵称、登记设备或读登录记录。
 8. 官方访问令牌只做验签与声明读取，不调用账号中心，不信任令牌之外的账号信息。
+9. 跨域预检的 `Access-Control-Allow-Headers` 为 `Authorization, Content-Type, X-Request-Id, X-UserCenter-Token`；浏览器端校园直登携带官方令牌时走的就是 `X-UserCenter-Token`。
 
 ## 4. 客户端现状
 
@@ -209,7 +210,8 @@ Go 1.26.0（开发机为 windows/386，线上产物为 linux/amd64）、Gin、mo
 1. Web 端闭环完整：PKCE 授权跳转、回调参数清理、换票、错误码识别均已实现，并且已通过 Release 构建验证可编译。
 2. 原生端回调路由已补齐到 Android 与 iOS；本轮改动后尚未重新构建安装包在真机上验证。
 3. 本轮提交范围：`c5a39aad`（默认 Client ID）、`d72d8c9a`（原生回调与令牌适配）、`980bf817`（相关测试）。工作区仍有其他未提交改动（格式化与其他功能），不属于账号中心模块，发布前需要确认是否一并入库。
-4. `flutter analyze` 对本轮涉及的 7 个文件无告警。`flutter test` 在本机未能执行：原生资产编译缺少 Windows SDK 头文件，且安全策略拦截 `reg.exe`，与本次改动无关。
+4. `flutter analyze` 对本轮涉及的 7 个文件无告警。`flutter build web --release` 用当前代码构建成功（2026-12-18），产物 `build/web` 已包含账号中心模块；线上 `course.njust.store` 仍是旧构建，不含该模块。
+5. `flutter test` 在本机未能执行：原生资产编译缺少 Windows SDK 头文件，且安全策略拦截 `reg.exe`，与本次改动无关。
 
 ## 5. 梨课程用户中心配置
 
@@ -253,6 +255,8 @@ Go 1.26.0（开发机为 windows/386，线上产物为 linux/amd64）、Gin、mo
 
 全链路脚本用本地模拟上游代替学校系统与用户中心，启动真实编译的 `student-verifier.exe`，覆盖直登建号、档案与设备、站内设密、浏览器授权换取、待补认证、票据补认证与账号归并、重放票据与一次性换取码、跨域预检放行与拒绝。脚本位于 `.verify/e2e-chain/`，被 `.gitignore` 忽略。
 
+跨域允许请求头的回归由 `internal/httpapi/cors_test.go` 的 `TestCORSPreflightForWhitelistedOrigin` 覆盖，断言允许列表含 `authorization`、`content-type`、`x-usercenter-token`。
+
 规格验收 6 项均有对应单元测试：昵称碰撞只得到待补认证且读不到档案；先网页绑定后 App 登录保持 1 个账号与同一 `uid`；先 App 建号后社交验证合并到原 `uid` 且临时账号标 `merged` 并删除；同类型社交重复绑定返回 `STUDENT_ID_ALREADY_BOUND` 且原绑定不变；`bind_only` 访问昵称、登录记录、设密、设备均返回 403 `NEED_BIND_STUDENT_ID`；升学后 `uid` 不变、新学号为主档案、旧档案为 `graduated`。
 
 另有无数据库测试覆盖：48 小时未绑定账号清理；令牌 `uid`、`scope`、`sub` 声明与角色作用域匹配校验；官方令牌验签，覆盖合法令牌、尾斜杠 `iss`、错误签发者、已过期、缺少 `exp`、缺少账号 Id、刷新令牌、RS512、HS256、签名篡改。
@@ -261,8 +265,9 @@ Go 1.26.0（开发机为 windows/386，线上产物为 linux/amd64）、Gin、mo
 
 | 检查 | 结果 |
 | --- | --- |
-| `GET https://verify.njust.store/healthz` | 200，`status=ok`，`version=0.6.1` |
+| `GET https://verify.njust.store/healthz` | 200，`status=ok`，`version=0.6.2` |
 | `GET https://verify.njust.store/` | 200，返回内嵌页面 |
+| `OPTIONS /api/auth/campus-login`，`Access-Control-Request-Headers: authorization,x-user-center-token,content-type` | 204，`Access-Control-Allow-Headers` 含 `X-UserCenter-Token` |
 | 带 `Origin: https://course.njust.store` 的 `OPTIONS /api/user/profile` | 204，带 `Access-Control-Allow-Origin: https://course.njust.store` 与 `Vary: Origin` |
 | 未登记来源的预检 | 204，不带 `Access-Control-Allow-Origin` |
 | 无令牌 `GET /api/user/profile` | 401 |
@@ -290,9 +295,9 @@ Go 1.26.0（开发机为 windows/386，线上产物为 linux/amd64）、Gin、mo
 | 二进制 | `/opt/student-verifier/student-verifier` |
 | 环境文件 | `/etc/student-verifier/env`，权限 `0640`，属主 `root:student-verifier` |
 | 数据库 | `/var/lib/student-verifier/student_verifier.db`（WAL 模式，同目录有 `-wal` 与 `-shm`） |
-| 历史二进制备份 | `student-verifier.0.5.0.bak`、`student-verifier.0.6.0.bak` |
+| 历史二进制备份 | `student-verifier.0.5.0.bak`、`student-verifier.0.6.0.bak`、`student-verifier.0.6.1.bak` |
 | 数据库备份 | `student_verifier.db.bak-20261218`，权限 `0640` |
-| 版本历程 | 0.5.0 首次上线，0.6.0 引入迁移 v4 并使进程只监听回环，0.6.1 增加 `X-UserCenter-Token` 支持 |
+| 版本历程 | 0.5.0 首次上线；0.6.0 引入迁移 v4 并使进程只监听回环；0.6.1 增加 `X-UserCenter-Token` 支持；0.6.2 在跨域允许请求头中补入 `X-UserCenter-Token` |
 
 生产环境文件要点：`APP_ENV=production`、`PORT=5505`、`LISTEN_HOST=127.0.0.1`、`PUBLIC_BASE_URL=https://verify.njust.store`、`ALLOWED_ORIGINS=https://course.njust.store`、`SQLITE_PATH=/var/lib/student-verifier/student_verifier.db`、`SESSION_SECRET` 为上线时新生成的 64 位十六进制，其余 Casdoor 与 SMTP 字段沿用部署时的取值。端口取 5505 是为与 AcePanel 站点已有的反向代理目标一致。
 
@@ -304,7 +309,7 @@ Go 1.26.0（开发机为 windows/386，线上产物为 linux/amd64）、Gin、mo
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-  -ldflags "-s -w -X main.version=0.6.1" \
+  -ldflags "-s -w -X main.version=0.6.2" \
   -o bin/student-verifier-linux-amd64 .
 ```
 
@@ -327,7 +332,7 @@ arm64 主机把 `GOARCH` 改为 `arm64`。SQLite 为纯 Go 驱动，`CGO_ENABLED
 
 ## 8. 待办与已知限制
 
-1. 客户端重新构建并发布 Web 包与 APK：线上 0.6.1 的 `bind_only` 新错误码、`X-UserCenter-Token` 请求头与原生回调只有新包才具备；旧包在待补认证与合并链路上行为不完整。
+1. 客户端重新构建并发布 Web 包与 APK：线上 0.6.2 的 `bind_only` 新错误码、`X-UserCenter-Token` 请求头与原生回调只有新包才具备。已核实当前 `https://course.njust.store/` 的 Web 产物不含账号中心模块：检索 `main.dart.js` 与 74 个分包，均无 `c42fd7e2a1dca9af833a`、`X-UserCenter-Token`、`verify.njust.store`、`auth2.njust.store` 等字符串；本地用当前代码执行 `flutter build web --release` 成功，产物含上述字符串，需要把 `build/web` 发布到站点。
 2. Casdoor 后台确认「梨课程」应用已保存 Redirect URLs 与授权类型，并用真实账号完成一次 PKCE 登录与令牌解码验证。
 3. 核对服务器环境文件：`ADMIN_STUDENT_IDS` 当前为空，需要管理员账号时补上学号并重启；`SMTP_PASS` 需确认是真实邮箱授权码而非占位值，否则邮箱验证码无法投递。
 4. Casdoor 官方 `access_token` 有效期缩短至 1 到 2 小时属于后台配置，未在本服务内控制。
