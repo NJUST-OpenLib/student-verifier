@@ -55,7 +55,7 @@ Authorization: Bearer <token>
 | `jti` | 令牌唯一标识 |
 | `iat` | 签发时间 |
 | `nbf` | 生效时间，签发时间前 30 秒 |
-| `exp` | 过期时间，由 `auth.session_ttl_hours` 决定，默认 12 小时 |
+| `exp` | 过期时间，由 `auth.session_ttl_hours` 决定，默认 2 小时 |
 
 角色能力边界：
 
@@ -981,7 +981,7 @@ Authorization: Bearer <token>
 | `smtp.password` | 空 | `SMTP_PASS` |
 | `smtp.from` | 空 | `SMTP_FROM` |
 | `smtp.mock_enabled` | `false` | 固定 |
-| `auth.session_ttl_hours` | `12` | 固定 |
+| `auth.session_ttl_hours` | `2` | 固定 |
 | `auth.email_code_ttl_minutes` | `10` | 固定 |
 | `auth.email_code_max_attempts` | `5` | 固定 |
 | `auth.email_code_cooldown_seconds` | `60` | 固定 |

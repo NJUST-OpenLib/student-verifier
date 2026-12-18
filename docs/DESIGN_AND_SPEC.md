@@ -68,7 +68,7 @@
 登录态由本服务签发，算法 HS256，密钥来自 `SESSION_SECRET`（不少于 32 字节）。不使用「改写 Casdoor 密码后换票」的做法，原因是用户设置独立密码后服务端不再掌握明文，任何重置都会破坏用户凭证。
 
 1. **声明字段**：`sid`（学号）、`role`（`student`、`admin`、`pending`）、`cau`（账号中心账号名，待补认证会话必填）、`jti`、`iss`、`iat`、`nbf`、`exp`。
-2. **有效期**：取自 `system_settings` 的 `auth.session_ttl_hours`，默认 12 小时。校验时允许 30 秒时钟偏移。
+2. **有效期**：取自 `system_settings` 的 `auth.session_ttl_hours`，默认 2 小时。校验时允许 30 秒时钟偏移。
 3. **待补认证会话**：`role` 为 `pending`，`sid` 为空，只允许访问 `GET /api/user/profile` 与 `/api/verify/*`。其余需登录的接口返回 403 与错误码 `verification_required`。
 4. **不代取官方令牌**：官方 `access_token` / `refresh_token` 一律由梨课程客户端通过 OAuth2 Authorization Code + PKCE(S256) 自行获取与刷新。服务端不持有组织级万能密码，也不模拟用户密码换票，因此不存在「换票失败是否阻断登录」的分支。
 5. **令牌不落库**：会话无状态，吊销依赖有效期；轮换 `SESSION_SECRET` 会使存量令牌立即失效。随机初始密码只在单次请求内存中存在，不写入日志、数据库与审计表。
@@ -185,7 +185,7 @@ PRAGMA foreign_keys = ON;
 | `smtp.password` | 空 | SMTP 授权码，接口层固定脱敏 |
 | `smtp.from` | 空 | 发件人显示名与地址 |
 | `smtp.mock_enabled` | `false` | Mock 发信开关，开启后只写日志不投递 |
-| `auth.session_ttl_hours` | `12` | 会话有效期，单位小时 |
+| `auth.session_ttl_hours` | `2` | 会话有效期，单位小时 |
 | `auth.email_code_ttl_minutes` | `10` | 验证码有效期，单位分钟 |
 | `auth.email_code_max_attempts` | `5` | 单条验证码最大校验次数 |
 | `auth.email_code_cooldown_seconds` | `60` | 同一学号发码冷却，单位秒 |

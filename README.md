@@ -67,7 +67,7 @@ go build -o bin/student-verifier.exe .
 | smtp.password | SMTP 授权码 | .env 的 SMTP_PASS |
 | smtp.from | 发件人 | .env 的 SMTP_FROM |
 | smtp.mock_enabled | Mock 发信开关 | false |
-| auth.session_ttl_hours | 登录态有效期 | 12 |
+| auth.session_ttl_hours | 登录态有效期 | 2 |
 | security.ticket_retention_hours | 票据记录保留时长 | 72 |
 
 `smtp.password` 读取时脱敏返回，提交空字符串表示保持原值。

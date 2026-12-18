@@ -194,3 +194,16 @@ ADMIN_STUDENT_IDS=922110800724
 4. **提交与交付**
    * 按 `refactor:`、`feat:`、`test:`、`docs:` 拆分提交。
    * 输出构建命令 `go build -ldflags="-s -w" -o student-verifier .`、`systemd` 单元模板与 Caddy 反向代理示例。
+
+---
+
+## 七、账号 uid 与学籍绑定重构（2026-12-18，增量，不改存量契约）
+
+1. **uid 即账号中心用户 Id**：`users.uid = Casdoor user.Id`（官方 JWT 的 `sub`），本地不可变主键；`users` 另存 `casdoor_user`（账号名，唯一）、`status`（`pending_verify` / `active` / `merged` / `disabled`）、`merged_into`。
+2. **新增表**：`users`、`user_identities`（`provider`：`wechat` / `qq` / `campus_password` / `edu_email`，`(provider, identifier)` 唯一）、`identity_audit_logs`（`bind` / `merge` / `upgrade_sid` / `unbind` / `clean_pending`，`detail_json` 为迁移前凭证备份）。
+3. **student_profiles 增量列**：保留既有列与 `student_id` 主键，新增 `uid`、`is_primary`、`stage`、`status`（`active` / `graduated`）、`verified_at`；同一 uid 仅一条主档案。原 `casdoor_user` 唯一索引由 `users.casdoor_user` 承担。
+4. **登录查询严禁把账号名当学号**：`oauthExchange` 只按账号中心用户 Id / 账号名映射 uid；未绑定学号即签发 `scope=bind_only` 会话（`role=pending`）。业务接口必须经 `studentRequired`，命中 `bind_only` 或 `pending` 返回 403 `NEED_BIND_STUDENT_ID`。
+5. **campus-login**：命中已建档案复用其 uid 与账号，不按学号新建；请求携带待补认证 Bearer 令牌时直接把该账号绑定到票据学号。已登录会话用不同学号票据核验视为升学（uid 不变，旧档案 `is_primary=0, status=graduated`，写入 `upgrade_sid` 与 `history_student_ids`）。
+6. **绑定合并**：学号已归属其他 uid 时，若目标已绑定同类型微信/QQ 则返回 409 `STUDENT_ID_ALREADY_BOUND`；否则先写合并审计备份，清空临时账号核验标记与社交绑定，迁移登录方式与微信/QQ 到目标账号并刷新核验属性，临时账号标 `merged` 并删除。合并后向学号教育邮箱异步发送提醒。
+7. **清理**：每小时检查 `pending_verify` 且创建超过 48 小时的账号，删除账号中心临时账号并清理本地记录，写入 `clean_pending` 审计。
+8. **会话**：本地 JWT 增加 `uid` 与 `scope`（`full` / `bind_only`），`sub = uid`；`auth.session_ttl_hours` 默认 2。官方 `access_token` 有效期与刷新回查属 Casdoor 配置，不在本服务内。
